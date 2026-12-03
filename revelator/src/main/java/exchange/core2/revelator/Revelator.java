@@ -501,7 +501,9 @@ public final class Revelator implements AutoCloseable {
 
     /**
      * Makes the claimed messages up to endExclusive visible to readers. Several messages can be published by one
-     * call (batching): pass the end of the last one, or of an earlier one to publish a prefix.
+     * call (batching): pass the end of the last one, or of an earlier one to publish a prefix. A claim that had to
+     * wait for space or to start the next lap has published the claims before it: their ends are accepted and do
+     * nothing.
      */
     public void publish(final long endExclusive) {
         requireRunning();
@@ -511,12 +513,13 @@ public final class Revelator implements AutoCloseable {
         flushComplete(endExclusive);
     }
 
-    // cold path: end must be the end of a claimed message that is not published yet
+    // cold path: end must be the end of a claimed message. One that is published already is not an error: claims
+    // publish the ones before them when they wait for space, and when that happens depends on the readers.
     private void validatePrefix(final long end) {
-        if (end == publishedPosition) {
+        if (end <= publishedPosition) {
             return;
         }
-        if (end < publishedPosition || end > lastClaimEnd) {
+        if (end > lastClaimEnd) {
             throw new IllegalArgumentException("invalid publication prefix: " + end + " (published "
                     + publishedPosition + ", claimed " + lastClaimEnd + ")");
         }

@@ -3,8 +3,9 @@
 * Single producer: claim, payload writes and publish are one producer's responsibility. Shutdown callers
   must first stop/join that producer and publish outstanding claims; shutdown is not a second concurrent producer.
 * `capacityLongs` and `payloadLongs` count 64-bit words. claim returns payload start; publish takes the end
-  of a claimed message: the last one, or an earlier one to publish a prefix of the batch. Correlation IDs have 56
-  bits. Application message types are 1..30; 31 is reserved for runtime shutdown. Type 30 has no special runtime meaning.
+  of a claimed message: the last one, or an earlier one to publish a prefix of the batch. An end that admission
+  has published already (next item) is accepted and does nothing. Correlation IDs have 56 bits. Application message
+  types are 1..30; 31 is reserved for runtime shutdown. Type 30 has no special runtime meaning.
 * All earlier claims must be fully filled before the next claim: admission may publish them for progress.
   Ordinary stores and writeLongDataUnsafe are trusted low-level writes, not checked message transactions.
   If filling fails, abort the runtime rather than publishing partial data. There is no transactional rollback.

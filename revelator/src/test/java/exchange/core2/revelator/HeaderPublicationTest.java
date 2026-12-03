@@ -74,6 +74,72 @@ public class HeaderPublicationTest {
     }
 
     /**
+     * A claim that waits for space publishes the claims before it, so it can overtake the prefix the caller is about
+     * to publish. When that happens depends on the readers: publish(prefix) has to accept it.
+     */
+    @Test(timeout = 5000)
+    public void prefixAlreadyPublishedByAdmission() {
+        for (Revelator.PublicationMode mode : Revelator.PublicationMode.values()) {
+            final IFence[] input = new IFence[1];
+            final long[] released = {0};
+            final IFence releasing = new IFence() {
+                @Override
+                public long getAcquire(final long lastKnown) {
+                    return released[0];
+                }
+
+                @Override
+                public long getVolatile() {
+                    return released[0];
+                }
+
+                @Override
+                public long getOpaque() {
+                    return released[0];
+                }
+            };
+            final IFlowProcessor idle = new IFlowProcessor() {
+                @Override
+                public void run() {
+                    while (!Thread.currentThread().isInterrupted()) {
+                        Thread.onSpinWait();
+                    }
+                }
+
+                @Override
+                public SingleWriterFence getReleasingFence() {
+                    return new SingleWriterFence();
+                }
+            };
+            final Revelator r = Revelator.create(1024, (fence, config) -> {
+                input[0] = fence;
+                return new IFlowProcessorsFactory.ProcessorsChain(List.of(idle), releasing);
+            }, Thread::new, mode);
+            try {
+                r.start();
+                // 8 longs per message: the first lap is 128 messages, all of them published
+                for (int i = 0; i < 128; i++) {
+                    r.publish(r.claimSingleMessage(4, 0, i, (byte) 1) + 4);
+                }
+                // readers have freed two messages: the third claim of the batch waits and publishes the first two
+                released[0] = 16;
+                final long first = r.claimSingleMessage(4, 0, 128, (byte) 1) + 4;
+                final long second = r.claimSingleMessage(4, 0, 129, (byte) 1) + 4;
+                released[0] = 1024;
+                final long third = r.claimSingleMessage(4, 0, 130, (byte) 1) + 4;
+                assertEquals(second, input[0].getAcquire(1024 + 8));
+
+                r.publish(first);
+                assertEquals(second, input[0].getAcquire(1024 + 8)); // nothing is taken back
+                r.publish(third);
+                assertEquals(third, input[0].getAcquire(1024 + 16));
+            } finally {
+                r.abort(new RuntimeException("test finished"));
+            }
+        }
+    }
+
+    /**
      * A payload word of the previous lap in the place of the next frame's commit word must not pass for a commit:
      * here it holds what the commit word would be with the old constant tag.
      */
