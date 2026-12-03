@@ -25,6 +25,11 @@ volatile reads.
 pieces, so that the follower can start catching up earlier, before the batch is completed. The Revelator offers such
 functionality to provide optimal balance between latency and throughput.
 
+* One thread can run two dependent phases of a message with another stage between them, for example risk before and
+after matching (TwoStepFlowProcessor).
+
+* Processors busy-spin by default; yielding, backoff and blocking wait strategies are for threads that share cores.
+
 * Messages that do not share keys with a message stuck behind a slow dependency can go ahead of it
 (ReorderingFlowProcessor, experimental).
 
@@ -34,7 +39,7 @@ functionality to provide optimal balance between latency and throughput.
 
 | Module | Contents |
 |---|---|
-| `revelator-core` | ring, fences, flow processors (simple, pipelined, reordering) |
+| `revelator` | ring, fences, flow processors (simple, pipelined, two-step, reordering) |
 | `revelator-examples` | BasicExample, CooperativeExample |
 | `tests-common` | latency measurement helpers |
 | `tests-perf` | Revelator vs LMAX Disruptor benchmarks, see [tests-perf/README.md](tests-perf/README.md) |
@@ -49,10 +54,12 @@ Java 25 or newer. Add the following Maven dependency to your project's `pom.xml`
 ```
 <dependency>
     <groupId>exchange.core2</groupId>
-    <artifactId>revelator-core</artifactId>
-    <version>0.5.0</version>
+    <artifactId>revelator</artifactId>
+    <version>0.6.0</version>
 </dependency>
 ```
+
+Up to 0.5.0 the artifact was `revelator-core`.
 
 Thread pinning (AffinityThreadFactory) needs `--enable-native-access=ALL-UNNAMED`. To build from sources: `mvn install`.
 

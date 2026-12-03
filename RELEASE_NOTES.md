@@ -1,3 +1,33 @@
+# 0.6.0 (2026-12-02)
+
+* The artifact is `exchange.core2:revelator`, it was `revelator-core`. The packages are the same, change the
+  artifactId; nothing was removed from the 0.5.0 API. There is no relocation: 0.5.0 stays the only `revelator-core`.
+* Fixed a regression of 0.5.0 in claim: with readers right behind it the publisher was held back by extra stores, and
+  cursor publication without batches topped out at about 9-10 MT/s with several readers (MULTICAST3, DIAMOND).
+  DOUBLE_DIAMOND on rhel-lat: burst 12 -> 105 MT/s, 10 MT/s held in 3 runs of 3 (0.5.0: 1 of 3).
+* Fixed `publish(prefix)`: it threw IllegalArgumentException when a claim of the same batch had waited for space and
+  published that prefix already, which depended on how fast the readers were. Such an end is now accepted.
+* Wait strategies for processors: `BUSY_SPIN` (the default, as before), `YIELDING`, `BACKOFF`, `BLOCKING` or your
+  own, given to `Revelator.create`. The publisher has a separate one for a full ring, `BUSY_SPIN` by default.
+  `BLOCKING` saves CPU on idle rings and is not for throughput: UNICAST bursts of 8-15 MT/s, about 105 with
+  `BUSY_SPIN`.
+* `TwoStepFlowProcessor`: two dependent phases on one thread with another stage between them, a fence for each, and
+  groups of messages the handler defines. A group that cannot fit fails the ring instead of hanging it.
+* `onBatchEnd()` in the handlers of Simple, Pipelined and Reordering: called before the processor releases the messages
+  it has handled, the place to flush a journal.
+* `frameOrdinal`, the 0-based number of a message, in all processors (`SimpleOrdinalMessageHandler` for lambdas), and
+  `LongColumn`, `IntColumn`, `ObjectColumn` indexed by it: results of a stage outside of the ring, one writer each.
+* `ShardedFence` can wait: for the shard of an id, for one shard or for all of them, with the wait strategy of the ring.
+* `terminationFuture()` completes when the ring has stopped or failed, without stopping it. `writeLongData` takes a
+  `long[]` range.
+* Fixed a hang of PipelinedFlowProcessor: with 64 messages in work it did not release the finished ones, so a stage
+  that waited for a processor downstream waited forever. It now releases them while a stage retries.
+* SimpleFlowProcessor calls `onShutdown()` before it releases the shutdown message, as Pipelined does. A processor
+  interrupted while it drains makes the ring FAILED, not TERMINATED.
+
+The contract of all this is in docs/API.md. Known: UNICAST at 10 MT/s is about 10 ns slower at p50 than before the
+wait strategies (rhel-lat).
+
 # 0.5.0 (2026-11-07)
 
 * Java 25 is the minimum. Thread pinning comes from collections-affinity 0.7.0 (Maven Central), which uses the FFM
