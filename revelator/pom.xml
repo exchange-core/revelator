@@ -8,7 +8,7 @@
         <version>0.6.0-SNAPSHOT</version>
     </parent>
 
-    <artifactId>revelator-core</artifactId>
+    <artifactId>revelator</artifactId>
     <name>${project.groupId}:${project.artifactId}</name>
     <description>Revelator framework: rings, fences, flow processors</description>
 

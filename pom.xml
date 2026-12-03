@@ -8,7 +8,7 @@
     <packaging>pom</packaging>
 
     <modules>
-        <module>revelator-core</module>
+        <module>revelator</module>
         <module>tests-common</module>
         <module>revelator-examples</module>
         <module>tests-perf</module>
@@ -71,7 +71,7 @@
         <dependencies>
             <dependency>
                 <groupId>${project.groupId}</groupId>
-                <artifactId>revelator-core</artifactId>
+                <artifactId>revelator</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

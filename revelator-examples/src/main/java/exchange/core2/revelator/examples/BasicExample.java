@@ -3,7 +3,7 @@ package exchange.core2.revelator.examples;
 import exchange.core2.revelator.Revelator;
 import exchange.core2.revelator.processors.ProcessorsFactories;
 
-/** Run with the revelator-core jar and its dependencies on the classpath. */
+/** Run with the revelator jar and its dependencies on the classpath. */
 public final class BasicExample {
     public static void main(String[] args) {
         long[] total = {0};

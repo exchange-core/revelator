@@ -25,7 +25,7 @@
     <dependencies>
         <dependency>
             <groupId>exchange.core2</groupId>
-            <artifactId>revelator-core</artifactId>
+            <artifactId>revelator</artifactId>
         </dependency>
         <dependency>
             <groupId>exchange.core2</groupId>
