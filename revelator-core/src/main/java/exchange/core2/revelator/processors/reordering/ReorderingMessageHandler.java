@@ -19,6 +19,22 @@ public interface ReorderingMessageHandler {
      */
     boolean tryHandle(long[] buffer, int index, int msgSize, long timestamp, long globalOffset, long correlationId, byte msgType);
 
+    /**
+     * Variant that also receives the 0-based {@code frameOrdinal} assigned in log order (padding and shutdown frames
+     * are not counted). Defaults to delegating to {@link #tryHandle(long[], int, int, long, long, long, byte)}.
+     */
+    default boolean tryHandle(long[] buffer, int index, int msgSize, long timestamp, long globalOffset,
+                              long correlationId, byte msgType, long frameOrdinal) {
+        return tryHandle(buffer, index, msgSize, timestamp, globalOffset, correlationId, msgType);
+    }
+
+    /**
+     * Called after one or more messages have been handled and before the processor publishes progress past them
+     * (and before {@link #onShutdown()}).
+     */
+    default void onBatchEnd() {
+    }
+
     default void onShutdown() {
     }
 }

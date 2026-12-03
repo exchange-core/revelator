@@ -1,5 +1,6 @@
 package exchange.core2.revelator.fences;
 
+import exchange.core2.revelator.WaitGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,11 +20,16 @@ abstract class SingleWriterFenceRhsPad extends SingleWriterFenceValue {
     long p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32;
 }
 
-public final class SingleWriterFence extends SingleWriterFenceRhsPad implements IFence {
+/**
+ * Progress of a single writer. {@link #create(WaitGate)} returns a fence that also wakes the threads parked on a
+ * {@link WaitGate} after every store, for {@link exchange.core2.revelator.WaitStrategy#BLOCKING} runtimes. The stores
+ * of a plain fence have no signaling branch at all: a null check of the gate there made MULTICAST3 at 10 MT/s saturate
+ * in half of the runs (rhel-lat, 2026-12-01). The factory chooses the signaling implementation at construction.
+ */
+public sealed class SingleWriterFence extends SingleWriterFenceRhsPad implements IFence
+        permits SingleWriterFence.Signaling {
 
     private final static Logger logger = LoggerFactory.getLogger(SingleWriterFence.class);
-
-
 
     private static final VarHandle VALUE;
 
@@ -33,6 +39,16 @@ public final class SingleWriterFence extends SingleWriterFenceRhsPad implements 
         } catch (ReflectiveOperationException e) {
             throw new ExceptionInInitializerError(e);
         }
+    }
+
+    public SingleWriterFence() {
+    }
+
+    /**
+     * @param waitGate gate to signal after every store, or {@code null} for a plain fence
+     */
+    public static SingleWriterFence create(final WaitGate waitGate) {
+        return waitGate == null ? new SingleWriterFence() : Signaling.of(waitGate);
     }
 
     /**
@@ -78,5 +94,31 @@ public final class SingleWriterFence extends SingleWriterFenceRhsPad implements 
         VALUE.setVolatile(this, value);
     }
 
+    // the gate field lives after the RHS padding, away from value
+    static final class Signaling extends SingleWriterFence {
 
+        private final WaitGate waitGate;
+
+        // a factory here, not new Signaling in create(): verifying create() would load this class, and with a loaded
+        // subclass the setRelease calls of a non-blocking runtime need a type check
+        static SingleWriterFence of(final WaitGate waitGate) {
+            return new Signaling(waitGate);
+        }
+
+        private Signaling(final WaitGate waitGate) {
+            this.waitGate = waitGate;
+        }
+
+        @Override
+        public void setRelease(final long value) {
+            super.setRelease(value);
+            waitGate.signalIfWaiting();
+        }
+
+        @Override
+        public void setVolatile(final long value) {
+            super.setVolatile(value);
+            waitGate.signalIfWaitingAfterVolatile();
+        }
+    }
 }

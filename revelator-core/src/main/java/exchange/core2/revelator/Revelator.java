@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Single-producer ring. Positions and sizes are in longs. One thread claims, writes and publishes; every claim is
@@ -60,6 +61,10 @@ public final class Revelator implements AutoCloseable {
 
     private final PublicationMode publicationMode;
     private final FrameLayout frameLayout;
+    private final WaitStrategy publisherWaitStrategy;
+    private final WaitGate waitGate;
+    // Flat [step1_0, step2_0, step1_1, step2_1, ...] pairs registered during graph assembly; null when none
+    private final IFence[] twoStepFencePairs;
 
     // producer state, single writer
     private long reservedPosition = 0L;       // nextValue = single writer sequencer position in Disruptor
@@ -83,14 +88,24 @@ public final class Revelator implements AutoCloseable {
     public static Revelator create(final int capacityLongs,
                                    final IFlowProcessorsFactory flowProcessorsFactory,
                                    final ThreadFactory threadFactory) {
-        return create(capacityLongs, flowProcessorsFactory, threadFactory, PublicationMode.CURSOR);
+        return create(capacityLongs, flowProcessorsFactory, threadFactory, PublicationMode.CURSOR,
+                FrameLayout.packed(), WaitStrategy.BUSY_SPIN, WaitStrategy.BUSY_SPIN);
+    }
+
+    public static Revelator create(final int capacityLongs,
+                                   final IFlowProcessorsFactory flowProcessorsFactory,
+                                   final ThreadFactory threadFactory,
+                                   final WaitStrategy consumerWaitStrategy) {
+        return create(capacityLongs, flowProcessorsFactory, threadFactory, PublicationMode.CURSOR,
+                FrameLayout.packed(), consumerWaitStrategy, WaitStrategy.BUSY_SPIN);
     }
 
     public static Revelator create(final int capacityLongs,
                                    final IFlowProcessorsFactory flowProcessorsFactory,
                                    final ThreadFactory threadFactory,
                                    final PublicationMode publicationMode) {
-        return create(capacityLongs, flowProcessorsFactory, threadFactory, publicationMode, FrameLayout.packed());
+        return create(capacityLongs, flowProcessorsFactory, threadFactory, publicationMode,
+                FrameLayout.packed(), WaitStrategy.BUSY_SPIN, WaitStrategy.BUSY_SPIN);
     }
 
     public static Revelator create(final int capacityLongs,
@@ -98,15 +113,49 @@ public final class Revelator implements AutoCloseable {
                                    final ThreadFactory threadFactory,
                                    final PublicationMode publicationMode,
                                    final FrameLayout frameLayout) {
+        return create(capacityLongs, flowProcessorsFactory, threadFactory, publicationMode,
+                frameLayout, WaitStrategy.BUSY_SPIN, WaitStrategy.BUSY_SPIN);
+    }
+
+    /**
+     * Creates a runtime with the given consumer {@link WaitStrategy}; the publisher keeps spinning on a full ring so
+     * consumer CPU-saving policies do not introduce park timer slack into saturated admission.
+     */
+    public static Revelator create(final int capacityLongs,
+                                   final IFlowProcessorsFactory flowProcessorsFactory,
+                                   final ThreadFactory threadFactory,
+                                   final PublicationMode publicationMode,
+                                   final FrameLayout frameLayout,
+                                   final WaitStrategy consumerWaitStrategy) {
+        return create(capacityLongs, flowProcessorsFactory, threadFactory, publicationMode,
+                frameLayout, consumerWaitStrategy, WaitStrategy.BUSY_SPIN);
+    }
+
+    /**
+     * Creates a runtime with independent consumer and publisher wait strategies.
+     */
+    public static Revelator create(final int capacityLongs,
+                                   final IFlowProcessorsFactory flowProcessorsFactory,
+                                   final ThreadFactory threadFactory,
+                                   final PublicationMode publicationMode,
+                                   final FrameLayout frameLayout,
+                                   final WaitStrategy consumerWaitStrategy,
+                                   final WaitStrategy publisherWaitStrategy) {
         Objects.requireNonNull(flowProcessorsFactory);
         Objects.requireNonNull(threadFactory);
         Objects.requireNonNull(publicationMode);
         Objects.requireNonNull(frameLayout);
+        Objects.requireNonNull(consumerWaitStrategy);
+        Objects.requireNonNull(publisherWaitStrategy);
         if (capacityLongs < 1024 || !BitUtil.isPowerOfTwo(capacityLongs)) {
             throw new IllegalArgumentException("capacityLongs must be a power of two >= 1024");
         }
 
-        final SingleWriterFence inboundFence = new SingleWriterFence();
+        final WaitGate waitGate = (consumerWaitStrategy == WaitStrategy.BLOCKING
+                || publisherWaitStrategy == WaitStrategy.BLOCKING)
+                ? new WaitGate()
+                : null;
+        final SingleWriterFence inboundFence = SingleWriterFence.create(waitGate);
         final int indexMask = capacityLongs - 1;
         final long[] buffer = new long[capacityLongs];
 
@@ -116,15 +165,16 @@ public final class Revelator implements AutoCloseable {
                 : null;
         final IFence readersFence = commitFence != null ? commitFence : inboundFence;
 
+        final RevelatorConfig config = new RevelatorConfig(
+                indexMask, capacityLongs, buffer, frameLayout, consumerWaitStrategy, waitGate);
         final IFlowProcessorsFactory.ProcessorsChain chain = Objects.requireNonNull(
-                flowProcessorsFactory.createProcessors(
-                        readersFence,
-                        new RevelatorConfig(indexMask, capacityLongs, buffer, frameLayout)));
+                flowProcessorsFactory.createProcessors(readersFence, config));
         if (chain.getProcessors().isEmpty()) {
             throw new IllegalArgumentException("processor graph must not be empty");
         }
 
-        return new Revelator(buffer, chain, threadFactory, inboundFence, commitFence, publicationMode, frameLayout);
+        return new Revelator(buffer, chain, threadFactory, inboundFence, commitFence,
+                publicationMode, frameLayout, publisherWaitStrategy, waitGate, config.copyTwoStepFencePairs());
     }
 
     private Revelator(final long[] buffer,
@@ -133,7 +183,10 @@ public final class Revelator implements AutoCloseable {
                       final SingleWriterFence inboundFence,
                       final HeaderCommitFence commitFence,
                       final PublicationMode publicationMode,
-                      final FrameLayout frameLayout) {
+                      final FrameLayout frameLayout,
+                      final WaitStrategy publisherWaitStrategy,
+                      final WaitGate waitGate,
+                      final IFence[] twoStepFencePairs) {
         this.buffer = buffer;
         this.bufferSize = buffer.length;
         this.indexMask = buffer.length - 1;
@@ -144,6 +197,9 @@ public final class Revelator implements AutoCloseable {
         this.releasingFence = Objects.requireNonNull(chain.getReleasingFence());
         this.publicationMode = publicationMode;
         this.frameLayout = frameLayout;
+        this.publisherWaitStrategy = publisherWaitStrategy;
+        this.waitGate = waitGate;
+        this.twoStepFencePairs = twoStepFencePairs;
     }
 
     public synchronized void start() {
@@ -173,6 +229,8 @@ public final class Revelator implements AutoCloseable {
             processor.run();
             if (state == State.RUNNING) {
                 fail(new IllegalStateException("processor exited before shutdown: " + processor));
+            } else if (state == State.STOPPING && Thread.currentThread().isInterrupted()) {
+                fail(new IllegalStateException("processor interrupted during shutdown: " + processor));
             }
         } catch (final Throwable error) {
             if (state != State.FAILED) {
@@ -189,6 +247,14 @@ public final class Revelator implements AutoCloseable {
         return failure;
     }
 
+    /**
+     * Returns a read-only future that completes normally when the runtime reaches {@link State#TERMINATED}, or
+     * exceptionally when it transitions to {@link State#FAILED}. Does not initiate shutdown.
+     */
+    public CompletableFuture<Void> terminationFuture() {
+        return termination.copy();
+    }
+
     // stops everything: workers are interrupted, the producer and stopAsync callers get the error
     private synchronized void fail(final Throwable error) {
         if (state == State.FAILED || state == State.TERMINATED) {
@@ -196,6 +262,9 @@ public final class Revelator implements AutoCloseable {
         }
         failure = error;
         state = State.FAILED;
+        if (waitGate != null) {
+            waitGate.signalIfWaitingAfterVolatile();
+        }
         for (final Thread thread : threads) {
             if (thread != Thread.currentThread()) {
                 thread.interrupt();
@@ -298,6 +367,9 @@ public final class Revelator implements AutoCloseable {
             if (bufferSize - index >= MSG_HEADER_SIZE) {
                 // padding has no payload: commit it now, readers cannot reach it before the messages ahead of it
                 commitFence.commit(index, msgStart);
+                if (waitGate != null) {
+                    waitGate.signalIfWaiting();
+                }
             }
         } else {
             inboundFence.setRelease(nextLapStart);
@@ -344,6 +416,9 @@ public final class Revelator implements AutoCloseable {
         }
         pendingHead = upTo;
         publishedPosition = batchEnd;
+        if (waitGate != null) {
+            waitGate.signalIfWaiting();
+        }
     }
 
     private void flushComplete(final long end) {
@@ -358,19 +433,70 @@ public final class Revelator implements AutoCloseable {
     private void awaitSpace(final long msgStart, final long wrapPoint) {
         // make everything claimed so far visible (claims are complete by contract): readers must free space for us
         flushComplete(lastClaimEnd);
+        int retries = 0;
         long minSequence;
         while (wrapPoint > (minSequence = Math.min(releasingFence.getAcquire(cachedOutboundPosition), msgStart))) {
             if (state == State.FAILED) {
                 throw new IllegalStateException("consumer failed", failure);
             }
-            if (Thread.currentThread().isInterrupted() || System.nanoTime() > stopDeadline) {
+            if (Thread.currentThread().isInterrupted()
+                    || (stopDeadline != Long.MAX_VALUE && System.nanoTime() - stopDeadline > 0L)) {
                 throw new CancellationException("ring admission cancelled");
             }
-            // parkNanos(1) sleeps ~50us (timer slack) and collapsed saturated throughput; spin instead
-            Thread.onSpinWait();
+            if (publisherWaitStrategy == WaitStrategy.BUSY_SPIN && twoStepFencePairs == null) {
+                // parkNanos(1) sleeps ~50us (timer slack) and collapsed saturated throughput; spin instead
+                Thread.onSpinWait();
+            } else {
+                retries = idlePublisher(retries, msgStart, wrapPoint);
+            }
             tailStrike++;
         }
         cachedOutboundPosition = minSequence;
+    }
+
+    // Cold out-of-line helper so awaitSpace stays small and does not perturb claim() inlining or register allocation.
+    private int idlePublisher(final int retries, final long msgStart, final long wrapPoint) {
+        if (twoStepFencePairs != null && state == State.RUNNING) {
+            for (int i = 0; i < twoStepFencePairs.length; i += 2) {
+                final IFence step1Fence = twoStepFencePairs[i];
+                final IFence step2Fence = twoStepFencePairs[i + 1];
+                if (step1Fence.getAcquire(0L) >= msgStart && step2Fence.getAcquire(0L) < wrapPoint) {
+                    final IllegalStateException error = new IllegalStateException(
+                            "TwoStep deadlock: open group cannot admit frame at " + msgStart
+                                    + " (requires step2 >= " + wrapPoint + ", current="
+                                    + step2Fence.getAcquire(0L) + ")");
+                    fail(error);
+                    throw error;
+                }
+            }
+        }
+        if (publisherWaitStrategy == WaitStrategy.BUSY_SPIN) {
+            Thread.onSpinWait();
+            return 0;
+        }
+        final long deadline = stopDeadline;
+        if (deadline != Long.MAX_VALUE) {
+            final long remaining = deadline - System.nanoTime();
+            if (remaining <= 0L) {
+                throw new CancellationException("ring admission cancelled");
+            }
+            LockSupport.parkNanos(Math.min(remaining, 1_000_000L));
+            return retries;
+        }
+        if (publisherWaitStrategy == WaitStrategy.BLOCKING && waitGate != null
+                && retries >= WaitGate.DEFAULT_SPIN_RETRIES + WaitGate.DEFAULT_YIELD_RETRIES) {
+            waitGate.enterWait();
+            try {
+                if (state != State.FAILED && !Thread.currentThread().isInterrupted()
+                        && wrapPoint > Math.min(releasingFence.getAcquire(cachedOutboundPosition), msgStart)) {
+                    LockSupport.parkNanos(WaitGate.DEFAULT_FALLBACK_PARK_NS);
+                }
+            } finally {
+                waitGate.exitWait();
+            }
+            return retries;
+        }
+        return publisherWaitStrategy.idle(retries);
     }
 
     /**
@@ -438,6 +564,11 @@ public final class Revelator implements AutoCloseable {
         buffer[pos + 5] = value5;
     }
 
+    public void writeLongData(final long payloadPosition, final int offset,
+                              final long[] src, final int srcOffset, final int length) {
+        System.arraycopy(src, srcOffset, buffer, ((int) payloadPosition & indexMask) + offset, length);
+    }
+
     /** Raw ring access for trusted adapters; callers are responsible for ownership and bounds. */
     public void writeLongDataUnsafe(final int index, final long value) {
         buffer[index] = value;
@@ -491,7 +622,8 @@ public final class Revelator implements AutoCloseable {
     // runs on the coordinator thread: the producer is stopped, so this thread becomes the producer for the poison pill
     private void shutdown() {
         try {
-            flushComplete(claim(0, 0L, 0L, MSG_TYPE_POISON_PILL));
+            final long poisonEnd = claim(0, 0L, 0L, MSG_TYPE_POISON_PILL);
+            flushComplete(poisonEnd);
             for (final Thread thread : threads) {
                 while (thread.isAlive()) {
                     final long remainingNs = stopDeadline - System.nanoTime();
@@ -499,6 +631,13 @@ public final class Revelator implements AutoCloseable {
                         throw new TimeoutException("processors did not finish before the shutdown deadline");
                     }
                     thread.join(Math.clamp(TimeUnit.NANOSECONDS.toMillis(remainingNs), 1L, 100L));
+                }
+            }
+            if (state != State.FAILED) {
+                final long drained = releasingFence.getAcquire(poisonEnd - MSG_HEADER_SIZE);
+                if (drained < poisonEnd) {
+                    throw new IllegalStateException("processors exited before draining shutdown frame: drained="
+                            + drained + ", required=" + poisonEnd);
                 }
             }
             synchronized (this) {

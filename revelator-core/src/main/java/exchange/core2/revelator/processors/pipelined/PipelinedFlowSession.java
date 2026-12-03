@@ -8,6 +8,9 @@ public class PipelinedFlowSession {
     /** Payload end, exclusive, in long words. */
     public long endExclusive;
 
+    /** 0-based ordinal of this data frame (padding and shutdown frames are not counted). */
+    public long frameOrdinal;
+
     public int bufferIndex;
 
     public int payloadSize;
