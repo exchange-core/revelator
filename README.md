@@ -55,7 +55,7 @@ Java 25 or newer. Add the following Maven dependency to your project's `pom.xml`
 <dependency>
     <groupId>exchange.core2</groupId>
     <artifactId>revelator</artifactId>
-    <version>0.6.0</version>
+    <version>0.6.1</version>
 </dependency>
 ```
 

@@ -1,3 +1,13 @@
+# 0.6.1 (2026-12-03)
+
+* Less false sharing, no changes in the API or behaviour. The producer state of `Revelator`, the step 2 state of
+  `TwoStepFlowProcessor` and the fields of `LongColumn`, `IntColumn` and `ObjectColumn` have 128 bytes of padding on both
+  sides, as `SingleWriterFence` had. These objects are small, and the GC could put them next to something another
+  thread writes on every message, such as the scratch object of a stage.
+* exchange-core on rhel-lat, saturated, the same code with both versions, 8 JVMs each: 6.9 MT/s (6.4-8.0) with 0.6.0,
+  7.95 (7.7-8.1) with 0.6.1. tests-perf has no such neighbours and shows no difference.
+* If your handler keeps a mutable scratch object, pad it too: the library cannot protect the fields of your objects.
+
 # 0.6.0 (2026-12-02)
 
 * The artifact is `exchange.core2:revelator`, it was `revelator-core`. The packages are the same, change the
