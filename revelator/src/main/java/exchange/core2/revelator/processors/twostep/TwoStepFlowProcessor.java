@@ -14,6 +14,24 @@ import org.slf4j.LoggerFactory;
 import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
 
+// 128 bytes of padding on both sides of the step-2 state, as in SingleWriterFence
+abstract class TwoStepLhsPad {
+    int p00;
+    long p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15, p16;
+}
+
+// owned exclusively by the processor thread once run() starts
+abstract class TwoStepState extends TwoStepLhsPad {
+    long step2Position;
+    long step2Available;
+    long step2Ordinal;
+    long step2Released;
+}
+
+abstract class TwoStepRhsPad extends TwoStepState {
+    long p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32;
+}
+
 /**
  * Single-thread two-phase processor exposing two completed-prefix fences:
  * <ul>
@@ -32,7 +50,7 @@ import java.util.concurrent.locks.LockSupport;
  * fails fast with {@link IllegalStateException} if pending step-2 longs exceed {@code maxGroupLongs} (defaults to half
  * of the ring capacity).
  */
-public final class TwoStepFlowProcessor implements IFlowProcessor {
+public final class TwoStepFlowProcessor extends TwoStepRhsPad implements IFlowProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(TwoStepFlowProcessor.class);
 
@@ -55,12 +73,6 @@ public final class TwoStepFlowProcessor implements IFlowProcessor {
     private final boolean busySpin;
     private final int releaseEvery;
     private final int maxGroupLongs;
-
-    // step-2 state (owned exclusively by the processor thread once run() starts)
-    private long step2Position;
-    private long step2Available;
-    private long step2Ordinal;
-    private long step2Released;
 
     /**
      * Creates a processor whose {@code step2InboundFence} can either be wired later via

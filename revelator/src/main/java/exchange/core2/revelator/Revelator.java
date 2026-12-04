@@ -19,12 +19,36 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.LockSupport;
 
+// 128 bytes of padding on both sides of the producer state, as in SingleWriterFence: the producer writes it on every
+// message, and without padding it shares a line with whatever the heap has next to it or with fields the readers use.
+// The int fills the gap after the object header, so no field of a subclass gets there.
+abstract class RevelatorLhsPad {
+    int p00;
+    long p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15, p16;
+}
+
+abstract class RevelatorProducerState extends RevelatorLhsPad {
+    long reservedPosition = 0L;       // nextValue = single writer sequencer position in Disruptor
+    long cachedOutboundPosition = 0L; // cachedValue = min gating sequence in Disruptor
+    long lastClaimEnd = 0L;           // end of the last claimed message
+    long publishedPosition = 0L;      // end of the last published message
+    long tailStrike = 0L;
+
+    // HEADER_COMMIT: range of claimed, not yet published messages in Revelator.pending
+    long pendingHead = 0L;
+    long pendingTail = 0L;
+}
+
+abstract class RevelatorRhsPad extends RevelatorProducerState {
+    long p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32;
+}
+
 /**
  * Single-producer ring. Positions and sizes are in longs. One thread claims, writes and publishes; every claim is
  * filled completely before the next one. Handlers borrow the payload until they return. Stop the producer and
  * publish its last batch before stopAsync/close. See docs/API.md for the full contract.
  */
-public final class Revelator implements AutoCloseable {
+public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
 
     public static final int MSG_HEADER_SIZE = 4;
     public static final byte MSG_TYPE_POISON_PILL = 31;
@@ -66,18 +90,9 @@ public final class Revelator implements AutoCloseable {
     // Flat [step1_0, step2_0, step1_1, step2_1, ...] pairs registered during graph assembly; null when none
     private final IFence[] twoStepFencePairs;
 
-    // producer state, single writer
-    private long reservedPosition = 0L;       // nextValue = single writer sequencer position in Disruptor
-    private long cachedOutboundPosition = 0L; // cachedValue = min gating sequence in Disruptor
-    private long lastClaimEnd = 0L;           // end of the last claimed message
-    private long publishedPosition = 0L;      // end of the last published message
-    private long tailStrike = 0L;
-
     // HEADER_COMMIT: claimed, not yet published messages - start, header1, timestamp, size (header1 0: header written)
     private static final int PENDING_MAX = 1024; // claims without publish beyond this publish the oldest
     private final long[] pending = new long[PENDING_MAX * 4];
-    private long pendingHead = 0L;
-    private long pendingTail = 0L;
 
     // lifecycle
     private final CompletableFuture<Void> termination = new CompletableFuture<>();

@@ -4,6 +4,16 @@ import exchange.core2.revelator.RevelatorConfig;
 
 import java.util.Objects;
 
+abstract class ObjectColumnFields extends ColumnLhsPad {
+    final Object[] values;
+    final int mask;
+
+    ObjectColumnFields(final int capacity) {
+        this.values = new Object[capacity];
+        this.mask = capacity - 1;
+    }
+}
+
 /**
  * Dense single-writer ring column of object references indexed by a frame's 0-based {@code frameOrdinal}.
  * <p>
@@ -12,10 +22,9 @@ import java.util.Objects;
  * multiple stages read the same slot concurrently, readers must only call {@link #get(long)} and let the single
  * writer overwrite (or {@code set(ordinal, null)}) on reuse once all readers have advanced past the previous lap.
  */
-public final class ObjectColumn<T> {
+public final class ObjectColumn<T> extends ObjectColumnFields {
 
-    private final Object[] values;
-    private final int mask;
+    long p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32;
 
     public static <T> ObjectColumn<T> create(final int capacity) {
         return new ObjectColumn<>(ColumnSizing.requirePowerOfTwoCapacity(capacity));
@@ -36,8 +45,7 @@ public final class ObjectColumn<T> {
     }
 
     private ObjectColumn(final int capacity) {
-        this.values = new Object[capacity];
-        this.mask = capacity - 1;
+        super(capacity);
     }
 
     public int capacity() {
