@@ -2,6 +2,7 @@ package exchange.core2.revelator.perf;
 
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
+import exchange.core2.revelator.Ring;
 import exchange.core2.revelator.fences.AggregatingMinFence;
 import exchange.core2.revelator.fences.IFence;
 import exchange.core2.revelator.processors.IFlowProcessor;
@@ -15,6 +16,7 @@ import exchange.core2.revelator.processors.reordering.ReorderingMessageHandler;
 import exchange.core2.revelator.processors.simple.SimpleFlowProcessor;
 import exchange.core2.revelator.processors.simple.SimpleMessageHandler;
 
+import java.lang.foreign.Arena;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -31,12 +33,14 @@ public final class RevelatorBench implements Bench {
     private final long[][] columns; // stage results indexed by message position, one writer each (-Dperf.results)
     private final Revelator.PublicationMode publicationMode;
     private final FrameLayout frameLayout;
+    private final boolean nativeRing;
     private Revelator revelator;
     private long writtenEnd;        // end of the last written message
 
     public RevelatorBench(Scenario scenario, int ringLongs, int work, boolean results,
-                          Revelator.PublicationMode publicationMode, FrameLayout frameLayout) {
+                          Revelator.PublicationMode publicationMode, FrameLayout frameLayout, boolean nativeRing) {
         this.scenario = scenario;
+        this.nativeRing = nativeRing;
         this.publicationMode = publicationMode;
         this.frameLayout = frameLayout;
         this.ringLongs = ringLongs;
@@ -52,7 +56,11 @@ public final class RevelatorBench implements Bench {
 
     @Override
     public void start(PinnedThreadFactory threadFactory) {
-        revelator = Revelator.create(ringLongs, factory(), threadFactory, publicationMode, frameLayout);
+        // off-heap: page-aligned, so cache lines start at element 0 (PerfMain gives lineAligned(0) then)
+        revelator = nativeRing
+                ? Revelator.create(Arena.ofShared().allocate(ringLongs * 8L, 4096), factory(), threadFactory,
+                publicationMode, frameLayout)
+                : Revelator.create(ringLongs, factory(), threadFactory, publicationMode, frameLayout);
         revelator.start();
     }
 
@@ -137,18 +145,20 @@ public final class RevelatorBench implements Bench {
         return stages;
     }
 
-    static long payloadSum(long[] buffer, int index) {
-        return buffer[index] + buffer[index + 1] + buffer[index + 2] + buffer[index + 3] + buffer[index + 4] + buffer[index + 5];
+    static long payloadSum(Ring buffer, int index) {
+        return buffer.get(index) + buffer.get(index + 1)
+                + buffer.get(index + 2) + buffer.get(index + 3)
+                + buffer.get(index + 4) + buffer.get(index + 5);
     }
 
     private record StageHandler(Stage stage, long[] column, int[] upIds, long[][] upColumns, int columnMask)
             implements SimpleMessageHandler {
         @Override
-        public void handleMessage(long[] buffer, int index, int msgSize, long timestamp, long globalOffset, long correlationId, byte msgType) {
+        public void handleMessage(Ring buffer, int index, int msgSize, long timestamp, long globalOffset, long correlationId, byte msgType) {
             if (msgType != MSG_TYPE) {
                 return;
             }
-            final long key = buffer[index];
+            final long key = buffer.get(index);
             if (stage.accepts(key)) {
                 final long sum = payloadSum(buffer, index);
                 final int c = (int) globalOffset & columnMask;
@@ -183,11 +193,11 @@ public final class RevelatorBench implements Bench {
         }
 
         @Override
-        public void handleMessage(long[] buffer, int index, int msgSize, long timestamp, long globalOffset, long correlationId, byte msgType) {
+        public void handleMessage(Ring buffer, int index, int msgSize, long timestamp, long globalOffset, long correlationId, byte msgType) {
             if (msgType != MSG_TYPE) {
                 return;
             }
-            final long key = buffer[index];
+            final long key = buffer.get(index);
             final int shard = (int) (key & shardMask);
             final long messageEnd = globalOffset + Revelator.MSG_HEADER_SIZE + msgSize;
             if (knownProgress[shard] < messageEnd) {
@@ -235,19 +245,19 @@ public final class RevelatorBench implements Bench {
         private static final boolean NO_ORDER = Boolean.getBoolean("perf.bypassNoOrder");
 
         @Override
-        public long signature(long[] buffer, int index, int msgSize, byte msgType) {
+        public long signature(Ring buffer, int index, int msgSize, byte msgType) {
             if (msgType != MSG_TYPE) {
                 return -1L;
             }
-            return NO_ORDER ? 0L : 1L << bucket(buffer[index]);
+            return NO_ORDER ? 0L : 1L << bucket(buffer.get(index));
         }
 
         @Override
-        public boolean tryHandle(long[] buffer, int index, int msgSize, long timestamp, long globalOffset, long correlationId, byte msgType) {
+        public boolean tryHandle(Ring buffer, int index, int msgSize, long timestamp, long globalOffset, long correlationId, byte msgType) {
             if (msgType != MSG_TYPE) {
                 return true;
             }
-            final long key = buffer[index];
+            final long key = buffer.get(index);
             final int shard = (int) (key & shardMask);
             final long messageEnd = globalOffset + Revelator.MSG_HEADER_SIZE + msgSize;
             if (knownProgress[shard] < messageEnd) {
@@ -270,11 +280,11 @@ public final class RevelatorBench implements Bench {
     /**
      * PIPELINE3_1T: the three stages as PipelinedFlowProcessor stages on one thread.
      */
-    private record PipelinedStage(Stage stage, long[] buffer) implements PipelinedStageHandler<PipelinedFlowSession> {
+    private record PipelinedStage(Stage stage, Ring buffer) implements PipelinedStageHandler<PipelinedFlowSession> {
         @Override
         public boolean process(PipelinedFlowSession session) {
             if (session.messageType == MSG_TYPE) {
-                final long key = buffer[session.bufferIndex];
+                final long key = buffer.get(session.bufferIndex);
                 stage.process(session.timestamp, key, payloadSum(buffer, session.bufferIndex));
             }
             return true;

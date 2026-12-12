@@ -1,5 +1,7 @@
 package exchange.core2.revelator.processors.simple;
 
+import exchange.core2.revelator.Ring;
+
 /**
  * Functional specialization of {@link SimpleMessageHandler} for handlers that need the 0-based {@code frameOrdinal}
  * (for example, to index dense single-writer result columns).
@@ -8,7 +10,7 @@ package exchange.core2.revelator.processors.simple;
 public interface SimpleOrdinalMessageHandler extends SimpleMessageHandler {
 
     @Override
-    default void handleMessage(long[] buffer,
+    default void handleMessage(Ring buffer,
                                int index,
                                int msgSize,
                                long timestamp,
@@ -19,7 +21,7 @@ public interface SimpleOrdinalMessageHandler extends SimpleMessageHandler {
     }
 
     @Override
-    void handleMessage(long[] buffer,
+    void handleMessage(Ring buffer,
                        int index,
                        int msgSize,
                        long timestamp,

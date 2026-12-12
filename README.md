@@ -68,7 +68,8 @@ Thread pinning (AffinityThreadFactory) needs `--enable-native-access=ALL-UNNAMED
 ```java
 long[] sum = {0};
 try (Revelator r = Revelator.create(1024,
-        ProcessorsFactories.single((buffer, index, size, timestamp, position, id, type) -> sum[0] += buffer[index]),
+        ProcessorsFactories.single((buffer, index, size, timestamp, position, id, type) ->
+                sum[0] += buffer.get(index)),
         Thread::new)) {
     r.start();
     long payload = r.claimSingleMessage(1, System.nanoTime(), 1, (byte) 1);
@@ -78,9 +79,10 @@ try (Revelator r = Revelator.create(1024,
 // close() has drained the ring and joined the processor thread: sum[0] == 42
 ```
 
-Sizes and positions are in longs. One thread claims, writes and publishes; a claim has to be filled before the next
-one. Handlers must not keep references to the buffer after they return. A handler exception stops the whole ring
-(`state()` becomes FAILED, `failure()` holds the cause). Stop the producer and publish its last batch before
+The ring is a `Ring` over a `long[]` on the heap here, or over memory passed to `create(MemorySegment, ...)`, off-heap
+for example. Sizes and positions are in longs. One thread claims, writes and publishes; a claim has to be filled before
+the next one. Handlers must not keep references to the buffer after they return. A handler exception stops the whole
+ring (`state()` becomes FAILED, `failure()` holds the cause). Stop the producer and publish its last batch before
 `close()`. The full contract is in [docs/API.md](docs/API.md), changes in [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ### Contributing

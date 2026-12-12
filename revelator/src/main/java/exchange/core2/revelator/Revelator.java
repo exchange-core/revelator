@@ -7,6 +7,7 @@ import exchange.core2.revelator.processors.IFlowProcessor;
 import exchange.core2.revelator.processors.IFlowProcessorsFactory;
 import org.agrona.BitUtil;
 
+import java.lang.foreign.MemorySegment;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -44,9 +45,10 @@ abstract class RevelatorRhsPad extends RevelatorProducerState {
 }
 
 /**
- * Single-producer ring. Positions and sizes are in longs. One thread claims, writes and publishes; every claim is
- * filled completely before the next one. Handlers borrow the payload until they return. Stop the producer and
- * publish its last batch before stopAsync/close. See docs/API.md for the full contract.
+ * Single-producer ring, on the heap or in memory the caller provides. Positions and sizes are in longs. One thread
+ * claims, writes and publishes; every claim is filled completely before the next one. Handlers borrow the payload
+ * until they return. Stop the producer and publish its last batch before stopAsync/close. See docs/API.md for the
+ * full contract.
  */
 public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
 
@@ -73,7 +75,7 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
 
     private final int bufferSize;
     private final int indexMask;
-    private final long[] buffer;
+    private final Ring buffer;
 
     private final List<? extends IFlowProcessor> processors;
     private final ThreadFactory threadFactory;
@@ -156,15 +158,49 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
                                    final FrameLayout frameLayout,
                                    final WaitStrategy consumerWaitStrategy,
                                    final WaitStrategy publisherWaitStrategy) {
+        if (capacityLongs < 1024 || !BitUtil.isPowerOfTwo(capacityLongs)) {
+            throw new IllegalArgumentException("capacityLongs must be a power of two >= 1024");
+        }
+        return create(MemorySegment.ofArray(new long[capacityLongs]), flowProcessorsFactory, threadFactory,
+                publicationMode, frameLayout, consumerWaitStrategy, publisherWaitStrategy);
+    }
+
+    /**
+     * A ring in memory the caller provides, off-heap for example: a power of two of longs, 1024..2^30, aligned to 8
+     * bytes; what it holds before does not matter. LINE_ALIGNED frames have to be told where cache lines start in it
+     * (lineAligned(0) for memory aligned to 64 bytes). The processors are threads of their own, so the segment must not
+     * be confined to one (Arena.ofConfined()): shared, automatic or global. The ring is borrowed: it has to outlive the
+     * processors. Consumers and the publisher busy-spin.
+     */
+    public static Revelator create(final MemorySegment buffer,
+                                   final IFlowProcessorsFactory flowProcessorsFactory,
+                                   final ThreadFactory threadFactory,
+                                   final PublicationMode publicationMode,
+                                   final FrameLayout frameLayout) {
+        return create(buffer, flowProcessorsFactory, threadFactory, publicationMode,
+                frameLayout, WaitStrategy.BUSY_SPIN, WaitStrategy.BUSY_SPIN);
+    }
+
+    /**
+     * A ring in memory the caller provides (see {@link #create(MemorySegment, IFlowProcessorsFactory, ThreadFactory,
+     * PublicationMode, FrameLayout)}) with independent consumer and publisher wait strategies.
+     */
+    public static Revelator create(final MemorySegment buffer,
+                                   final IFlowProcessorsFactory flowProcessorsFactory,
+                                   final ThreadFactory threadFactory,
+                                   final PublicationMode publicationMode,
+                                   final FrameLayout frameLayout,
+                                   final WaitStrategy consumerWaitStrategy,
+                                   final WaitStrategy publisherWaitStrategy) {
+        Objects.requireNonNull(buffer);
         Objects.requireNonNull(flowProcessorsFactory);
         Objects.requireNonNull(threadFactory);
         Objects.requireNonNull(publicationMode);
         Objects.requireNonNull(frameLayout);
         Objects.requireNonNull(consumerWaitStrategy);
         Objects.requireNonNull(publisherWaitStrategy);
-        if (capacityLongs < 1024 || !BitUtil.isPowerOfTwo(capacityLongs)) {
-            throw new IllegalArgumentException("capacityLongs must be a power of two >= 1024");
-        }
+        final Ring ring = Ring.of(buffer);
+        final int capacityLongs = ring.size();
 
         final WaitGate waitGate = (consumerWaitStrategy == WaitStrategy.BLOCKING
                 || publisherWaitStrategy == WaitStrategy.BLOCKING)
@@ -172,27 +208,26 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
                 : null;
         final SingleWriterFence inboundFence = SingleWriterFence.create(waitGate);
         final int indexMask = capacityLongs - 1;
-        final long[] buffer = new long[capacityLongs];
 
         // first-level processors read either the cursor or the commit words, the rest of the chain is the same
         final HeaderCommitFence commitFence = publicationMode == PublicationMode.HEADER_COMMIT
-                ? new HeaderCommitFence(buffer, indexMask, frameLayout)
+                ? new HeaderCommitFence(ring, indexMask, frameLayout)
                 : null;
         final IFence readersFence = commitFence != null ? commitFence : inboundFence;
 
         final RevelatorConfig config = new RevelatorConfig(
-                indexMask, capacityLongs, buffer, frameLayout, consumerWaitStrategy, waitGate);
+                indexMask, capacityLongs, ring, frameLayout, consumerWaitStrategy, waitGate);
         final IFlowProcessorsFactory.ProcessorsChain chain = Objects.requireNonNull(
                 flowProcessorsFactory.createProcessors(readersFence, config));
         if (chain.getProcessors().isEmpty()) {
             throw new IllegalArgumentException("processor graph must not be empty");
         }
 
-        return new Revelator(buffer, chain, threadFactory, inboundFence, commitFence,
+        return new Revelator(ring, chain, threadFactory, inboundFence, commitFence,
                 publicationMode, frameLayout, publisherWaitStrategy, waitGate, config.copyTwoStepFencePairs());
     }
 
-    private Revelator(final long[] buffer,
+    private Revelator(final Ring buffer,
                       final IFlowProcessorsFactory.ProcessorsChain chain,
                       final ThreadFactory threadFactory,
                       final SingleWriterFence inboundFence,
@@ -203,8 +238,8 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
                       final WaitGate waitGate,
                       final IFence[] twoStepFencePairs) {
         this.buffer = buffer;
-        this.bufferSize = buffer.length;
-        this.indexMask = buffer.length - 1;
+        this.bufferSize = buffer.size();
+        this.indexMask = bufferSize - 1;
         this.processors = List.copyOf(chain.getProcessors());
         this.threadFactory = threadFactory;
         this.inboundFence = inboundFence;
@@ -339,10 +374,10 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
             if (wrapPoint > cachedOutboundPosition) {
                 awaitSpace(msgStart, wrapPoint);
             }
-            buffer[index] = (((long) messageType) << 56) | correlationId;
-            buffer[index + 1] = timestamp;
-            buffer[index + 2] = payloadLongs;
-            // buffer[index + 3] is the commit word in HEADER_COMMIT mode, unused with CURSOR
+            buffer.set(index, (((long) messageType) << 56) | correlationId);
+            buffer.set(index + 1, timestamp);
+            buffer.set(index + 2, payloadLongs);
+            // element index + 3 is the commit word in HEADER_COMMIT mode, unused with CURSOR
             final long msgEnd = msgStart + fullMessageSize;
             lastClaimEnd = msgEnd;
             reservedPosition = frameLayout.nextFrame(msgEnd);
@@ -360,9 +395,9 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
             // the header line is the one readers spin on: header and commit word go out together at publish
             addPending(msgStart, header1, timestamp, payloadLongs);
         } else {
-            buffer[index] = header1;
-            buffer[index + 1] = timestamp;
-            buffer[index + 2] = payloadLongs;
+            buffer.set(index, header1);
+            buffer.set(index + 1, timestamp);
+            buffer.set(index + 2, payloadLongs);
             addPending(msgStart, 0L, 0L, payloadLongs);
         }
     }
@@ -377,7 +412,7 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
         if (wrapPoint > cachedOutboundPosition) {
             awaitSpace(msgStart, wrapPoint);
         }
-        buffer[index] = 0L;
+        buffer.set(index, 0L);
         if (publicationMode == PublicationMode.HEADER_COMMIT) {
             if (bufferSize - index >= MSG_HEADER_SIZE) {
                 // padding has no payload: commit it now, readers cannot reach it before the messages ahead of it
@@ -423,9 +458,9 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
             final long start = pending[p];
             final int index = (int) (start & indexMask);
             if (pending[p + 1] != 0L) {
-                buffer[index] = pending[p + 1];
-                buffer[index + 1] = pending[p + 2];
-                buffer[index + 2] = pending[p + 3];
+                buffer.set(index, pending[p + 1]);
+                buffer.set(index + 1, pending[p + 2]);
+                buffer.set(index + 2, pending[p + 3]);
             }
             commitFence.commit(index, start);
         }
@@ -549,11 +584,11 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
             long pos = publishedPosition == 0 ? 0 : frameLayout.nextFrame(publishedPosition);
             while (pos < end) {
                 final int index = (int) (pos & indexMask);
-                if (bufferSize - index < MSG_HEADER_SIZE || buffer[index] == 0L) {
+                if (bufferSize - index < MSG_HEADER_SIZE || buffer.get(index) == 0L) {
                     pos = frameLayout.nextLap(pos, indexMask);
                     continue;
                 }
-                final long frameEnd = pos + MSG_HEADER_SIZE + buffer[index + 2];
+                final long frameEnd = pos + MSG_HEADER_SIZE + buffer.get(index + 2);
                 if (frameEnd == end) {
                     return;
                 }
@@ -567,29 +602,29 @@ public final class Revelator extends RevelatorRhsPad implements AutoCloseable {
     }
 
     public void writeLongData(final long payloadPosition, final int offset, final long value) {
-        buffer[((int) payloadPosition & indexMask) + offset] = value;
+        buffer.set(((int) payloadPosition & indexMask) + offset, value);
     }
 
     public void writeLongData(final long payloadPosition, final int offset,
                               final long value0, final long value1, final long value2,
                               final long value3, final long value4, final long value5) {
         final int pos = ((int) payloadPosition & indexMask) + offset;
-        buffer[pos] = value0;
-        buffer[pos + 1] = value1;
-        buffer[pos + 2] = value2;
-        buffer[pos + 3] = value3;
-        buffer[pos + 4] = value4;
-        buffer[pos + 5] = value5;
+        buffer.set(pos, value0);
+        buffer.set(pos + 1, value1);
+        buffer.set(pos + 2, value2);
+        buffer.set(pos + 3, value3);
+        buffer.set(pos + 4, value4);
+        buffer.set(pos + 5, value5);
     }
 
     public void writeLongData(final long payloadPosition, final int offset,
                               final long[] src, final int srcOffset, final int length) {
-        System.arraycopy(src, srcOffset, buffer, ((int) payloadPosition & indexMask) + offset, length);
+        buffer.copyFrom(((int) payloadPosition & indexMask) + offset, src, srcOffset, length);
     }
 
     /** Raw ring access for trusted adapters; callers are responsible for ownership and bounds. */
     public void writeLongDataUnsafe(final int index, final long value) {
-        buffer[index] = value;
+        buffer.set(index, value);
     }
 
     public int getBufferSize() {

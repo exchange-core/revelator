@@ -3,6 +3,7 @@ package exchange.core2.revelator.processors.twostep;
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
 import exchange.core2.revelator.RevelatorConfig;
+import exchange.core2.revelator.Ring;
 import exchange.core2.revelator.WaitGate;
 import exchange.core2.revelator.WaitStrategy;
 import exchange.core2.revelator.fences.IFence;
@@ -65,7 +66,7 @@ public final class TwoStepFlowProcessor extends TwoStepRhsPad implements IFlowPr
     private final SingleWriterFence releasingFence;
 
     private final int indexMask;
-    private final long[] buffer;
+    private final Ring buffer;
     private final int bufferSize;
     private final FrameLayout frameLayout;
     private final WaitStrategy waitStrategy;
@@ -200,7 +201,7 @@ public final class TwoStepFlowProcessor extends TwoStepRhsPad implements IFlowPr
 
             while (step1Position < availableSeq) {
                 final int index = (int) (step1Position & indexMask);
-                if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer[index] == 0L) {
+                if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer.get(index) == 0L) {
                     step1Position = frameLayout.nextLap(step1Position, indexMask);
                     final long pendingGroupLongs = step1Position - step2Position;
                     if (pendingGroupLongs > maxGroupLongs) {
@@ -211,7 +212,7 @@ public final class TwoStepFlowProcessor extends TwoStepRhsPad implements IFlowPr
                     continue;
                 }
 
-                final long header1 = buffer[index];
+                final long header1 = buffer.get(index);
                 final long correlationId = header1 & 0x00FF_FFFF_FFFF_FFFFL;
                 final byte msgType = (byte) ((int) (header1 >>> 56) & 0x1F);
 
@@ -239,8 +240,8 @@ public final class TwoStepFlowProcessor extends TwoStepRhsPad implements IFlowPr
                     return;
                 }
 
-                final long timestamp = buffer[index + 1];
-                final int payloadSize = (int) buffer[index + 2];
+                final long timestamp = buffer.get(index + 1);
+                final int payloadSize = (int) buffer.get(index + 2);
                 final int indexMsg = index + Revelator.MSG_HEADER_SIZE;
                 if (payloadSize < 0 || payloadSize > bufferSize - indexMsg) {
                     throw new IllegalStateException("Failed to decode message: headerSize=" + Revelator.MSG_HEADER_SIZE
@@ -322,16 +323,16 @@ public final class TwoStepFlowProcessor extends TwoStepRhsPad implements IFlowPr
             }
 
             final int index = (int) (step2Position & indexMask);
-            if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer[index] == 0L) {
+            if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer.get(index) == 0L) {
                 step2Position = frameLayout.nextLap(step2Position, indexMask);
                 continue;
             }
 
-            final long header1 = buffer[index];
+            final long header1 = buffer.get(index);
             final long correlationId = header1 & 0x00FF_FFFF_FFFF_FFFFL;
             final byte msgType = (byte) ((int) (header1 >>> 56) & 0x1F);
-            final long timestamp = buffer[index + 1];
-            final int payloadSize = (int) buffer[index + 2];
+            final long timestamp = buffer.get(index + 1);
+            final int payloadSize = (int) buffer.get(index + 2);
             final int indexMsg = index + Revelator.MSG_HEADER_SIZE;
             final long frameEnd = step2Position + Revelator.MSG_HEADER_SIZE + payloadSize;
 

@@ -40,6 +40,7 @@ import java.util.Locale;
  * perf.publication  cursor | header (commit word per message; Revelator and raw only)
  * perf.frames    packed | aligned (Revelator: headers at the end of a cache line, payload on the next one;
  *                -Drevelator.linePhase sets where lines start in the ring)
+ * perf.ring      heap | native (Revelator: the ring on the heap, a long[], or off-heap in a page-aligned segment)
  * perf.cpus      publisher CPU, then consumer CPUs (default: reserved/isolated CPUs, highest first)
  * perf.out       CSV file to append results to, perf.label - run label for it
  * perf.samples   directory for raw latency samples of each latency step: &lt;dir&gt;/&lt;scenario&gt;-&lt;rate&gt;MTs/&lt;perf.series&gt;.csv,
@@ -90,20 +91,28 @@ public final class PerfMain {
         if (headerCommit && impl.equals("disruptor")) {
             throw new IllegalArgumentException("Disruptor has no header-commit publication");
         }
+        final boolean nativeRing = switch (System.getProperty("perf.ring", "heap")) {
+            case "heap" -> false;
+            case "native" -> true;
+            default -> throw new IllegalArgumentException("perf.ring: heap | native");
+        };
         final int[] cpus = cpus(scenario.threads() + 1);
 
         final Bench bench = switch (impl) {
             case "revelator" -> new RevelatorBench(scenario, ringMsgs * 8, work, results,
                     headerCommit ? Revelator.PublicationMode.HEADER_COMMIT : Revelator.PublicationMode.CURSOR,
-                    "aligned".equals(System.getProperty("perf.frames")) ? FrameLayout.lineAligned() : FrameLayout.packed());
+                    !"aligned".equals(System.getProperty("perf.frames")) ? FrameLayout.packed()
+                            : nativeRing ? FrameLayout.lineAligned(0) : FrameLayout.lineAligned(),
+                    nativeRing);
             case "disruptor" -> new DisruptorBench(scenario, ringMsgs, work, maxBatch, results);
             case "raw" -> new RawBench(scenario, ringMsgs, work, results, headerCommit);
             default -> throw new IllegalArgumentException("perf.impl: " + impl);
         };
 
-        System.out.printf("%s %s publisher cpu %d, consumers %s, work=%d, results=%s, batch=%d, publication=%s, frames=%s, ringMsgs=%d%n",
+        System.out.printf("%s %s publisher cpu %d, consumers %s, work=%d, results=%s, batch=%d, publication=%s, frames=%s, ringMsgs=%d, ring=%s%n",
                 impl, scenario, cpus[0], Arrays.toString(Arrays.copyOfRange(cpus, 1, cpus.length)), work, results,
-                batch, headerCommit ? "header" : "cursor", System.getProperty("perf.frames", "packed"), ringMsgs);
+                batch, headerCommit ? "header" : "cursor", System.getProperty("perf.frames", "packed"), ringMsgs,
+                nativeRing ? "native" : "heap");
 
         // consumer threads are created before the publisher pins itself, so they never inherit its single CPU
         bench.start(new PinnedThreadFactory(Arrays.copyOfRange(cpus, 1, cpus.length)));

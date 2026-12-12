@@ -14,6 +14,7 @@ import exchange.core2.revelator.processors.twostep.TwoStepFlowProcessor;
 import exchange.core2.revelator.processors.twostep.TwoStepMessageHandler;
 import org.junit.Test;
 
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -34,8 +35,8 @@ public class TwoStepFlowProcessorTest {
 
     @Test
     public void deadlockDetectorRejectsPositionalFencesDuringAssembly() {
-        long[] buffer = new long[1024];
-        var config = new RevelatorConfig(1023, buffer.length, buffer);
+        Ring buffer = Ring.of(MemorySegment.ofArray(new long[1024]));
+        var config = new RevelatorConfig(1023, buffer.size(), buffer);
         var scanner = new HeaderCommitFence(buffer, 1023, config.getFrameLayout());
         var cursor = new SingleWriterFence();
         assertThrows(IllegalArgumentException.class, () -> config.registerTwoStepFences(scanner, cursor));
@@ -91,8 +92,8 @@ public class TwoStepFlowProcessorTest {
                         private boolean justCrossedBoundary = false;
 
                         @Override
-                        public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                            long group = b[i];
+                        public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                            long group = b.get(i);
                             if (currentGroup == Long.MIN_VALUE) {
                                 currentGroup = group;
                                 justCrossedBoundary = false;
@@ -108,9 +109,9 @@ public class TwoStepFlowProcessorTest {
                         }
 
                         @Override
-                        public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                            long group = b[i];
-                            long uid = b[i + 1];
+                        public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                            long group = b.get(i);
+                            long uid = b.get(i + 1);
                             // R1 must never enter group g+1 before R2 has settled everything in earlier groups
                             if (group > 0) {
                                 assertEquals("R1 entered group " + group + " before R2 settled " + (group - 1),
@@ -129,9 +130,9 @@ public class TwoStepFlowProcessorTest {
                         }
 
                         @Override
-                        public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                            long group = b[i];
-                            long uid = b[i + 1];
+                        public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                            long group = b.get(i);
+                            long uid = b.get(i + 1);
                             int symShard = (int) (id & (meShards - 1));
                             // Verify ME's output is visible and intact during R2
                             assertEquals((uid * 7L + group) * 10L + symShard, meCols[symShard].get(ord));
@@ -168,7 +169,7 @@ public class TwoStepFlowProcessorTest {
                     mes[ms] = new SimpleFlowProcessor(
                             (SimpleOrdinalMessageHandler) (b, i, n, t, pos, id, k, ord) -> {
                                 if ((id & (meShards - 1)) == symShard) {
-                                    long uid = b[i + 1];
+                                    long uid = b.get(i + 1);
                                     int riskShard = (int) (uid & (riskShards - 1));
                                     long r1Val = r1Cols[riskShard].get(ord);
                                     myMeCol.set(ord, r1Val * 10L + symShard);
@@ -189,8 +190,8 @@ public class TwoStepFlowProcessorTest {
                 resultsDeps[meShards] = journal.getReleasingFence();
                 SimpleFlowProcessor results = new SimpleFlowProcessor(
                         (SimpleOrdinalMessageHandler) (b, i, n, t, pos, id, k, ord) -> {
-                            long group = b[i];
-                            long uid = b[i + 1];
+                            long group = b.get(i);
+                            long uid = b.get(i + 1);
                             int symShard = (int) (id & (meShards - 1));
                             assertEquals((uid * 7L + group) * 10L + symShard, meCols[symShard].get(ord));
                             resultsCount.incrementAndGet();
@@ -269,12 +270,12 @@ public class TwoStepFlowProcessorTest {
         try (Revelator r = Revelator.create(1024, (inbound, config) -> {
             TwoStepFlowProcessor risk = new TwoStepFlowProcessor(new TwoStepMessageHandler() {
                 @Override
-                public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false;
                 }
 
                 @Override
-                public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     if (ord == 0) {
                         return true; // force-publish step1Fence immediately (like PERSIST_STATE_MATCHING)
                     }
@@ -290,7 +291,7 @@ public class TwoStepFlowProcessorTest {
                 }
 
                 @Override
-                public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     r2Handled.incrementAndGet();
                 }
             }, inbound, config);
@@ -330,8 +331,8 @@ public class TwoStepFlowProcessorTest {
                 private long currentGroup = Long.MIN_VALUE;
 
                 @Override
-                public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                    long g = b[i];
+                public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                    long g = b.get(i);
                     if (currentGroup == Long.MIN_VALUE) {
                         currentGroup = g;
                         return false;
@@ -344,13 +345,13 @@ public class TwoStepFlowProcessorTest {
                 }
 
                 @Override
-                public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false;
                 }
 
                 @Override
-                public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                    long symbol = b[i + 1];
+                public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                    long symbol = b.get(i + 1);
                     long frameEnd = pos + Revelator.MSG_HEADER_SIZE + n;
                     if (!meShardedRef.get().awaitForId(symbol, frameEnd)) {
                         return;
@@ -365,7 +366,7 @@ public class TwoStepFlowProcessorTest {
             for (int ms = 0; ms < meShards; ms++) {
                 final int shard = ms;
                 mes.add(new SimpleFlowProcessor((SimpleOrdinalMessageHandler) (b, i, n, t, pos, id, k, ord) -> {
-                    long symbol = b[i + 1];
+                    long symbol = b.get(i + 1);
                     if ((symbol & (meShards - 1)) == shard) {
                         meCols[shard].set(ord, ord * 100L + shard);
                     }
@@ -403,8 +404,8 @@ public class TwoStepFlowProcessorTest {
                 private long group = Long.MIN_VALUE;
 
                 @Override
-                public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                    long g = b[i];
+                public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                    long g = b.get(i);
                     if (group == Long.MIN_VALUE) {
                         group = g;
                         return false;
@@ -417,12 +418,12 @@ public class TwoStepFlowProcessorTest {
                 }
 
                 @Override
-                public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false;
                 }
 
                 @Override
-                public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     throw new IllegalStateException("settlement crash");
                 }
             }, inbound, config);
@@ -465,18 +466,18 @@ public class TwoStepFlowProcessorTest {
         Revelator r = Revelator.create(1024, (inbound, config) -> {
             TwoStepFlowProcessor risk = new TwoStepFlowProcessor(new TwoStepMessageHandler() {
                 @Override
-                public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false;
                 }
 
                 @Override
-                public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     riskThreadRef.set(Thread.currentThread());
                     return false;
                 }
 
                 @Override
-                public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     r2Handled.incrementAndGet();
                 }
             }, inbound, config);
@@ -522,17 +523,17 @@ public class TwoStepFlowProcessorTest {
         Revelator r = Revelator.create(1024, (inbound, config) -> {
             TwoStepFlowProcessor risk = new TwoStepFlowProcessor(new TwoStepMessageHandler() {
                 @Override
-                public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false; // never closes group!
                 }
 
                 @Override
-                public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false;
                 }
 
                 @Override
-                public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                 }
             }, inbound, config);
             SimpleFlowProcessor me = new SimpleFlowProcessor((b, i, n, t, pos, id, k) -> {}, risk.getStep1Fence(), config);
@@ -573,8 +574,8 @@ public class TwoStepFlowProcessorTest {
                 private long currentGroup = Long.MIN_VALUE;
 
                 @Override
-                public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                    long g = b[i];
+                public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                    long g = b.get(i);
                     if (currentGroup == Long.MIN_VALUE) {
                         currentGroup = g;
                         return false;
@@ -587,12 +588,12 @@ public class TwoStepFlowProcessorTest {
                 }
 
                 @Override
-                public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false;
                 }
 
                 @Override
-                public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                 }
             }, inbound, config);
             SimpleFlowProcessor me = new SimpleFlowProcessor((b, i, n, t, pos, id, k) -> {}, risk.getStep1Fence(), config);
@@ -648,8 +649,8 @@ public class TwoStepFlowProcessorTest {
                         private long currentGroup = Long.MIN_VALUE;
 
                         @Override
-                        public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                            long g = b[i];
+                        public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                            long g = b.get(i);
                             if (currentGroup == Long.MIN_VALUE) {
                                 currentGroup = g;
                                 return false;
@@ -662,12 +663,12 @@ public class TwoStepFlowProcessorTest {
                         }
 
                         @Override
-                        public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                        public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                             return false;
                         }
 
                         @Override
-                        public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                        public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                         }
                     }, inbound, null, config, 4096, maxGroup);
                     SimpleFlowProcessor me = new SimpleFlowProcessor((b, i, n, t, pos, id, k) -> {}, risk.getStep1Fence(), config);
@@ -706,8 +707,8 @@ public class TwoStepFlowProcessorTest {
                 private long currentGroup = Long.MIN_VALUE;
 
                 @Override
-                public boolean isStep2Boundary(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
-                    long g = b[i];
+                public boolean isStep2Boundary(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                    long g = b.get(i);
                     if (currentGroup == Long.MIN_VALUE) {
                         currentGroup = g;
                         return false;
@@ -720,12 +721,12 @@ public class TwoStepFlowProcessorTest {
                 }
 
                 @Override
-                public boolean handleStep1(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public boolean handleStep1(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                     return false;
                 }
 
                 @Override
-                public void handleStep2(long[] b, int i, int n, long t, long pos, long id, byte type, long ord) {
+                public void handleStep2(Ring b, int i, int n, long t, long pos, long id, byte type, long ord) {
                 }
             }, inbound, null, config, 4096, 900);
             SimpleFlowProcessor me = new SimpleFlowProcessor((b, i, n, t, pos, id, k) -> {}, risk.getStep1Fence(), config);

@@ -13,6 +13,7 @@ import exchange.core2.revelator.processors.simple.SimpleFlowProcessor;
 import exchange.core2.revelator.processors.simple.SimpleOrdinalMessageHandler;
 import org.junit.Test;
 
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -30,7 +31,7 @@ public class ColumnsAndShardedFenceTest {
 
     @Test
     public void columnSizingCoversAllLayoutsAndLinePhases() {
-        long[] buf = new long[1024];
+        Ring buf = Ring.of(MemorySegment.ofArray(new long[1024]));
 
         // Packed: 1024 / 4 = 256 max live frames for 0-long payload; 1024 / 16 = 64 for 12-long payload
         RevelatorConfig packed = new RevelatorConfig(1023, 1024, buf, FrameLayout.packed());
@@ -107,14 +108,14 @@ public class ColumnsAndShardedFenceTest {
 
             SimpleFlowProcessor writer = new SimpleFlowProcessor(
                     (SimpleOrdinalMessageHandler) (b, i, n, t, pos, id, k, ord) -> {
-                        long v = b[i];
+                        long v = b.get(i);
                         longs.set(ord, v * 3L);
                         ints.set(ord, (int) (v & 0x7FFF));
                         objects.set(ord, "msg-" + v);
                     }, inbound, config);
             SimpleFlowProcessor reader = new SimpleFlowProcessor(
                     (SimpleOrdinalMessageHandler) (b, i, n, t, pos, id, k, ord) -> {
-                        long v = b[i];
+                        long v = b.get(i);
                         assertEquals(v * 3L, longs.get(ord));
                         assertEquals((int) (v & 0x7FFF), ints.get(ord));
                         assertEquals("msg-" + v, objects.getAndClear(ord));
@@ -150,7 +151,7 @@ public class ColumnsAndShardedFenceTest {
                 shardColumns[s] = col;
                 shards.add(new SimpleFlowProcessor(
                         (SimpleOrdinalMessageHandler) (b, i, n, t, pos, id, type, ord) -> {
-                            long key = b[i];
+                            long key = b.get(i);
                             if (type == TYPE_GLOBAL || (key & (numShards - 1)) == shardId) {
                                 col.set(ord, key * 10L + shardId);
                             }
@@ -162,7 +163,7 @@ public class ColumnsAndShardedFenceTest {
 
             SimpleFlowProcessor join = new SimpleFlowProcessor(
                     (SimpleOrdinalMessageHandler) (b, i, n, t, pos, id, type, ord) -> {
-                        long key = b[i];
+                        long key = b.get(i);
                         long frameEnd = pos + Revelator.MSG_HEADER_SIZE + n;
                         if (type == TYPE_GLOBAL) {
                             assertTrue(shardedFence.awaitAll(frameEnd));

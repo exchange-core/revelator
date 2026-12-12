@@ -2,9 +2,8 @@ package exchange.core2.revelator.fences;
 
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
+import exchange.core2.revelator.Ring;
 
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.VarHandle;
 import java.security.SecureRandom;
 
 /**
@@ -27,15 +26,13 @@ public final class HeaderCommitFence implements IFence {
 
     private static final int MAX_SCAN = 64; // messages per call
 
-    private static final VarHandle LONGS = MethodHandles.arrayElementVarHandle(long[].class);
-
-    private final long[] buffer;
+    private final Ring buffer;
     private final int indexMask;
     private final int bufferSize;
     private final FrameLayout frameLayout;
     private final long tag;
 
-    public HeaderCommitFence(long[] buffer, int indexMask, FrameLayout frameLayout) {
+    public HeaderCommitFence(Ring buffer, int indexMask, FrameLayout frameLayout) {
         this(buffer, indexMask, frameLayout, new SecureRandom().nextLong());
     }
 
@@ -43,7 +40,7 @@ public final class HeaderCommitFence implements IFence {
      * @param tag for a publisher outside of Revelator that has to produce the same commit words (the top bit is set,
      *            so a commit word is never 0, the initial content of the ring)
      */
-    public HeaderCommitFence(long[] buffer, int indexMask, FrameLayout frameLayout, long tag) {
+    public HeaderCommitFence(Ring buffer, int indexMask, FrameLayout frameLayout, long tag) {
         this.buffer = buffer;
         this.indexMask = indexMask;
         this.bufferSize = indexMask + 1;
@@ -59,14 +56,14 @@ public final class HeaderCommitFence implements IFence {
      * Makes the message (or padding header) at the position visible to readers.
      */
     public void commit(final int index, final long position) {
-        LONGS.setRelease(buffer, index + COMMIT_OFFSET, position ^ tag);
+        buffer.setRelease(index + COMMIT_OFFSET, position ^ tag);
     }
 
     /**
      * Acquire-reads the commit word of the message (or padding header) that starts at the position.
      */
     public boolean isCommitted(final int index, final long position) {
-        return (long) LONGS.getAcquire(buffer, index + COMMIT_OFFSET) == (position ^ tag);
+        return buffer.getAcquire(index + COMMIT_OFFSET) == (position ^ tag);
     }
 
     /**
@@ -87,9 +84,9 @@ public final class HeaderCommitFence implements IFence {
             if (!isCommitted(index, pos)) {
                 break;
             }
-            pos = buffer[index] == 0L
+            pos = buffer.get(index) == 0L
                     ? frameLayout.nextLap(pos, indexMask)                    // padding header: skip to the next lap
-                    : frameLayout.nextFrame(pos + Revelator.MSG_HEADER_SIZE + buffer[index + 2]);
+                    : frameLayout.nextFrame(pos + Revelator.MSG_HEADER_SIZE + buffer.get(index + 2));
             committed = pos;
         }
         return committed;

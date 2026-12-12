@@ -27,7 +27,7 @@ public final class CooperativeExample {
                 (input, config) -> {
                     PipelinedStageHandler<Session> prepare =
                             session -> {
-                                session.prepared = config.getBuffer()[session.bufferIndex] * 2;
+                                session.prepared = config.getBuffer().get(session.bufferIndex) * 2;
                                 return true;
                             };
                     PipelinedStageHandler<Session> apply =

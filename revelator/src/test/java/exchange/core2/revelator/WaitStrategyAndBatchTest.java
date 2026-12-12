@@ -48,7 +48,7 @@ public class WaitStrategyAndBatchTest {
                         1024,
                         ProcessorsFactories.single((SimpleOrdinalMessageHandler) (b, i, n, t, p, id, k, ord) -> {
                             assertEquals(0L, ord);
-                            received.set(b[i]);
+                            received.set(b.get(i));
                             seen.countDown();
                         }),
                         Thread::new,
@@ -208,9 +208,9 @@ public class WaitStrategyAndBatchTest {
 
                 SimpleMessageHandler journal = new SimpleOrdinalMessageHandler() {
                     @Override
-                    public void handleMessage(long[] buffer, int index, int msgSize, long timestamp,
+                    public void handleMessage(Ring buffer, int index, int msgSize, long timestamp,
                                               long globalOffset, long correlationId, byte msgType, long frameOrdinal) {
-                        assertEquals(frameOrdinal, buffer[index]);
+                        assertEquals(frameOrdinal, buffer.get(index));
                         pendingMaxOrdinal.set(frameOrdinal);
                     }
 
@@ -229,7 +229,7 @@ public class WaitStrategyAndBatchTest {
 
                 SimpleMessageHandler downstream = new SimpleOrdinalMessageHandler() {
                     @Override
-                    public void handleMessage(long[] buffer, int index, int msgSize, long timestamp,
+                    public void handleMessage(Ring buffer, int index, int msgSize, long timestamp,
                                               long globalOffset, long correlationId, byte msgType, long frameOrdinal) {
                         long flushed = flushedMaxOrdinal.get();
                         assertTrue("downstream saw ordinal " + frameOrdinal + " before journal flush " + flushed,
@@ -277,7 +277,7 @@ public class WaitStrategyAndBatchTest {
         AtomicReference<SingleWriterFence> fenceRef = new AtomicReference<>();
         SimpleMessageHandler failingFlusher = new SimpleMessageHandler() {
             @Override
-            public void handleMessage(long[] buffer, int index, int msgSize, long timestamp,
+            public void handleMessage(Ring buffer, int index, int msgSize, long timestamp,
                                       long globalOffset, long correlationId, byte msgType) {
             }
 
@@ -313,7 +313,7 @@ public class WaitStrategyAndBatchTest {
         try (Revelator r = Revelator.create(1024, (inbound, config) -> {
             AtomicLong stagedMax = new AtomicLong(-1);
             PipelinedStageHandler<PipelinedFlowSession> s1 = session -> {
-                assertEquals(config.getBuffer()[session.bufferIndex], session.frameOrdinal);
+                assertEquals(config.getBuffer().get(session.bufferIndex), session.frameOrdinal);
                 return true;
             };
             PipelinedStageHandler<PipelinedFlowSession> s2 = new PipelinedStageHandler<>() {
@@ -361,20 +361,20 @@ public class WaitStrategyAndBatchTest {
         List<Long> observedOrdinals = new ArrayList<>();
         ReorderingMessageHandler handler = new ReorderingMessageHandler() {
             @Override
-            public long signature(long[] buffer, int index, int msgSize, byte msgType) {
-                return 1L << (buffer[index] & 63);
+            public long signature(Ring buffer, int index, int msgSize, byte msgType) {
+                return 1L << (buffer.get(index) & 63);
             }
 
             @Override
-            public boolean tryHandle(long[] buffer, int index, int msgSize, long timestamp,
+            public boolean tryHandle(Ring buffer, int index, int msgSize, long timestamp,
                                      long globalOffset, long correlationId, byte msgType) {
                 throw new AssertionError("expected 8-arg tryHandle");
             }
 
             @Override
-            public boolean tryHandle(long[] buffer, int index, int msgSize, long timestamp,
+            public boolean tryHandle(Ring buffer, int index, int msgSize, long timestamp,
                                      long globalOffset, long correlationId, byte msgType, long frameOrdinal) {
-                long value = buffer[index];
+                long value = buffer.get(index);
                 assertEquals(value, frameOrdinal);
                 if (frameOrdinal == 0 && !releaseFirst.get()) {
                     return false;
@@ -413,7 +413,7 @@ public class WaitStrategyAndBatchTest {
         try (Revelator r = Revelator.create(1024, ProcessorsFactories.single((b, i, n, t, p, id, k) -> {
             assertEquals(16, n);
             for (int j = 0; j < n; j++) {
-                assertEquals(10_000L + 5 + j, b[i + j]);
+                assertEquals(10_000L + 5 + j, b.get(i + j));
             }
             checked.incrementAndGet();
         }), Thread::new, WaitStrategy.BACKOFF)) {
@@ -439,7 +439,7 @@ public class WaitStrategyAndBatchTest {
                             (b, i, n, t, p, id, k) -> {},
                             (b, i, n, t, p, id, k) -> {},
                             (b, i, n, t, p, id, k) -> {
-                                lastSeen.set(b[i]);
+                                lastSeen.set(b.get(i));
                                 CountDownLatch latch = stepLatch.get();
                                 if (latch != null) {
                                     latch.countDown();
@@ -497,7 +497,7 @@ public class WaitStrategyAndBatchTest {
                 ShardedFence shardedFence = ShardedFence.createFromProcessors(List.of(shard), id -> 0, config);
                 SimpleMessageHandler joinHandler = new SimpleOrdinalMessageHandler() {
                     @Override
-                    public void handleMessage(long[] b, int i, int n, long t, long pos, long id, byte k, long ord) {
+                    public void handleMessage(Ring b, int i, int n, long t, long pos, long id, byte k, long ord) {
                         joinInvocations.incrementAndGet();
                         joinWaiting.countDown();
                         if (!shardedFence.awaitForId(id, pos + Revelator.MSG_HEADER_SIZE + n)) {
@@ -556,13 +556,13 @@ public class WaitStrategyAndBatchTest {
             AtomicLong maxHandled = new AtomicLong(-1);
             ReorderingMessageHandler h = new ReorderingMessageHandler() {
                 @Override
-                public long signature(long[] b, int i, int n, byte type) {
-                    return 1L << (b[i] & 63);
+                public long signature(Ring b, int i, int n, byte type) {
+                    return 1L << (b.get(i) & 63);
                 }
 
                 @Override
-                public boolean tryHandle(long[] b, int i, int n, long t, long pos, long id, byte type) {
-                    maxHandled.set(Math.max(maxHandled.get(), b[i]));
+                public boolean tryHandle(Ring b, int i, int n, long t, long pos, long id, byte type) {
+                    maxHandled.set(Math.max(maxHandled.get(), b.get(i)));
                     return true;
                 }
 
@@ -574,7 +574,7 @@ public class WaitStrategyAndBatchTest {
             };
             ReorderingFlowProcessor re = new ReorderingFlowProcessor(h, inbound, config, 16);
             SimpleFlowProcessor down = new SimpleFlowProcessor((b, i, n, t, pos, id, k) -> {
-                assertTrue(flushed.get() >= b[i]);
+                assertTrue(flushed.get() >= b.get(i));
                 downstreamSeen.incrementAndGet();
             }, re.getReleasingFence(), config);
             return new IFlowProcessorsFactory.ProcessorsChain(List.of(re, down), down.getReleasingFence());
@@ -600,7 +600,7 @@ public class WaitStrategyAndBatchTest {
 
             SimpleMessageHandler journal = new SimpleMessageHandler() {
                 @Override
-                public void handleMessage(long[] b, int i, int n, long t, long pos, long id, byte k) {
+                public void handleMessage(Ring b, int i, int n, long t, long pos, long id, byte k) {
                 }
 
                 @Override
@@ -721,13 +721,13 @@ public class WaitStrategyAndBatchTest {
                 AtomicBoolean buffered0 = new AtomicBoolean();
                 ReorderingMessageHandler h = new ReorderingMessageHandler() {
                     @Override
-                    public long signature(long[] b, int i, int n, byte type) {
-                        return 1L << (b[i] & 63);
+                    public long signature(Ring b, int i, int n, byte type) {
+                        return 1L << (b.get(i) & 63);
                     }
 
                     @Override
-                    public boolean tryHandle(long[] b, int i, int n, long t, long pos, long id, byte type) {
-                        long v = b[i];
+                    public boolean tryHandle(Ring b, int i, int n, long t, long pos, long id, byte type) {
+                        long v = b.get(i);
                         if (v == 0L) {
                             buffered0.set(true);
                             handled.incrementAndGet();
@@ -768,13 +768,13 @@ public class WaitStrategyAndBatchTest {
                 AtomicBoolean buffered0 = new AtomicBoolean();
                 ReorderingMessageHandler h = new ReorderingMessageHandler() {
                     @Override
-                    public long signature(long[] b, int i, int n, byte type) {
-                        return 1L << (b[i] & 63);
+                    public long signature(Ring b, int i, int n, byte type) {
+                        return 1L << (b.get(i) & 63);
                     }
 
                     @Override
-                    public boolean tryHandle(long[] b, int i, int n, long t, long pos, long id, byte type) {
-                        long v = b[i];
+                    public boolean tryHandle(Ring b, int i, int n, long t, long pos, long id, byte type) {
+                        long v = b.get(i);
                         if (v == 0L) {
                             buffered0.set(true);
                             handledFull.incrementAndGet();

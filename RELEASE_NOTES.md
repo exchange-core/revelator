@@ -1,3 +1,16 @@
+# 0.7.0-ffmall-SNAPSHOT (branch ring-0.7-ffmall)
+
+* The ring is a `Ring` instead of a `long[]`, so that it can be memory Revelator does not own: an off-heap ring, one a
+  device writes into. `create(MemorySegment, ...)` takes it; handlers, `RevelatorConfig.getBuffer()`,
+  `HeaderCommitFence` and the processors get the `Ring`. It is read through the FFM API without the checks it can be
+  spared: off the heap through a static final segment over all memory at the address of the ring, plain access
+  unaligned, no liveness or alignment check; on the heap through the segment over the `long[]`, bounds checked.
+  `reinterpret` is restricted: `--enable-native-access` is needed, no `--add-opens`. Handlers change `buffer[i]` to
+  `buffer.get(i)` and `long[] buffer` to `Ring buffer` in their signatures.
+* tests-perf: `-Dperf.ring=native` puts the ring off-heap, `scripts/ab_ring.sh` compares the variants.
+* On rhel-lat, JDK 27, UNICAST off-heap 87.5 MT/s against 97.5 through Unsafe (branch ring-0.7), 183 against 188 on AWS
+  m8azn; on the heap 27, the checks stay there. Latency at low rates is 20-40 ns higher than through Unsafe.
+
 # 0.6.1 (2026-12-03)
 
 * Less false sharing, no changes in the API or behaviour. The producer state of `Revelator`, the step 2 state of
