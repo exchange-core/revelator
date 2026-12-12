@@ -61,8 +61,7 @@ Java 25 or newer. Add the following Maven dependency to your project's `pom.xml`
 
 Up to 0.5.0 the artifact was `revelator-core`.
 
-Thread pinning (AffinityThreadFactory) needs `--enable-native-access=ALL-UNNAMED`. The ring is read through Unsafe,
-which needs `--add-opens java.base/jdk.internal.misc=ALL-UNNAMED`. To build from sources: `mvn install`.
+Thread pinning (AffinityThreadFactory) needs `--enable-native-access=ALL-UNNAMED`. To build from sources: `mvn install`.
 
 ### Usage
 

@@ -5,7 +5,7 @@
     <parent>
         <groupId>exchange.core2</groupId>
         <artifactId>revelator-parent</artifactId>
-        <version>0.7.0-unsafe-SNAPSHOT</version>
+        <version>0.7.0-ffm-SNAPSHOT</version>
     </parent>
 
     <artifactId>revelator-examples</artifactId>

@@ -1,33 +1,28 @@
 package exchange.core2.revelator;
 
 import org.agrona.BitUtil;
-import org.agrona.UnsafeApi;
 
 import java.lang.foreign.MemorySegment;
-import java.util.Objects;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.VarHandle;
 
 /**
- * The longs of the ring, read and written through Unsafe: a base object (the long[] on the heap, null off the heap) and
- * the address of element 0. Nothing is checked on the way: Revelator keeps its indexes inside the ring, and a handler
- * has to stay inside the message it is given. Unsafe needs --add-opens java.base/jdk.internal.misc=ALL-UNNAMED.
- * <p>
- * Memory the caller gives is not watched either: a ring over memory freed while a processor reads it crashes the JVM
- * instead of throwing. It has to outlive the processors.
+ * The longs of the ring, read and written through the FFM API: a {@link VarHandle} of {@link ValueLayout#JAVA_LONG}
+ * over the segment, memory off the heap or a long[] on it. Every access is checked as FFM checks it (bounds, and that
+ * the segment is still alive), so no JVM option is needed and memory freed while a processor reads it throws instead of
+ * crashing the JVM. The ring still has to outlive the processors.
  */
 public final class Ring {
 
-    private static final long LONG_ARRAY_BASE = UnsafeApi.arrayBaseOffset(long[].class);
+    /** coordinates (MemorySegment, long offset in bytes); aligned: every element is at a multiple of 8 */
+    private static final VarHandle LONG = ValueLayout.JAVA_LONG.varHandle();
 
-    private final Object base;
-    private final long address;
-    private final int size;
     private final MemorySegment segment;
+    private final int size;
 
-    private Ring(final Object base, final long address, final int size, final MemorySegment segment) {
-        this.base = base;
-        this.address = address;
-        this.size = size;
+    private Ring(final MemorySegment segment, final int size) {
         this.segment = segment;
+        this.size = size;
     }
 
     /**
@@ -39,7 +34,7 @@ public final class Ring {
         if (longs < 1024 || longs > 1 << 30 || !BitUtil.isPowerOfTwo(longs) || (segment.byteSize() & 7) != 0) {
             throw new IllegalArgumentException("ring must be a power of two of longs, 1024..2^30: " + segment.byteSize() + " bytes");
         }
-        // a heap segment has to be over a long[]: on any other array a long cannot be accessed as one
+        // a heap segment has to be over a long[]: JAVA_LONG is aligned to 8, which a segment over another array is not
         if ((segment.address() & 7) != 0 || segment.isReadOnly()
                 || (!segment.isNative() && !(segment.heapBase().orElse(null) instanceof long[]))) {
             throw new IllegalArgumentException("ring must be writable and aligned to 8 bytes: " + segment);
@@ -50,39 +45,30 @@ public final class Ring {
             throw new IllegalArgumentException("ring must be alive and accessible from any thread, not of a confined arena: "
                     + segment);
         }
-        final int size = (int) longs;
-        if (segment.isNative()) {
-            return new Ring(null, segment.address(), size, segment);
-        }
-        // on the heap address() is where the segment starts in its array
-        return new Ring(segment.heapBase().orElseThrow(), LONG_ARRAY_BASE + segment.address(), size, segment);
+        return new Ring(segment, (int) longs);
     }
 
     public long get(final int index) {
-        return UnsafeApi.getLong(base, address + ((long) index << 3));
+        return (long) LONG.get(segment, (long) index << 3);
     }
 
     public void set(final int index, final long value) {
-        UnsafeApi.putLong(base, address + ((long) index << 3), value);
+        LONG.set(segment, (long) index << 3, value);
     }
 
     public long getAcquire(final int index) {
-        return UnsafeApi.getLongAcquire(base, address + ((long) index << 3));
+        return (long) LONG.getAcquire(segment, (long) index << 3);
     }
 
     public void setRelease(final int index, final long value) {
-        UnsafeApi.putLongRelease(base, address + ((long) index << 3), value);
+        LONG.setRelease(segment, (long) index << 3, value);
     }
 
     /**
-     * Copies length longs of src from srcOffset to the ring from index on. Both ranges are checked: a bulk copy is
-     * rare enough to afford it, and it is what System.arraycopy did on the long[] ring.
+     * Copies length longs of src from srcOffset to the ring from index on. Both ranges are checked.
      */
     public void copyFrom(final int index, final long[] src, final int srcOffset, final int length) {
-        Objects.checkFromIndexSize(srcOffset, length, src.length);
-        Objects.checkFromIndexSize(index, length, size);
-        UnsafeApi.copyMemory(src, LONG_ARRAY_BASE + ((long) srcOffset << 3),
-                base, address + ((long) index << 3), (long) length << 3);
+        MemorySegment.copy(src, srcOffset, segment, ValueLayout.JAVA_LONG, (long) index << 3, length);
     }
 
     /**
@@ -93,8 +79,8 @@ public final class Ring {
     }
 
     /**
-     * @return the same memory as a segment, for code that reads it its own way (an SBE decoder over the address, for
-     * example); it is checked on every access, this class is not
+     * @return the memory of the ring as a segment, for code that reads it its own way (an SBE decoder over the
+     * address, for example)
      */
     public MemorySegment segment() {
         return segment;

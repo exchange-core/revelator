@@ -2,13 +2,12 @@
 
 * Single producer: claim, payload writes and publish are one producer's responsibility. Shutdown callers
   must first stop/join that producer and publish outstanding claims; shutdown is not a second concurrent producer.
-* The ring is a `Ring`: longs read and written through Unsafe, with no checks, over a `long[]` on the heap when
-  Revelator allocates it, or over memory the caller passes to `create(MemorySegment, ...)` or `Ring.of` (a power of two
-  of longs, aligned to 8 bytes, off-heap or shared for example), which has to outlive the processors. The processors
-  are threads of their own: a segment of a confined arena, or of one already closed, is refused. Handlers read element
-  i with `ring.get(i)` and must stay inside their message: nothing checks it, and memory freed under a processor
-  crashes the JVM. `ring.segment()` is the same memory as a segment. Unsafe needs
-  `--add-opens java.base/jdk.internal.misc=ALL-UNNAMED`.
+* The ring is a `Ring`: longs read and written through the FFM API, a VarHandle of JAVA_LONG over a segment, a
+  `long[]` on the heap when Revelator allocates it, or memory the caller passes to `create(MemorySegment, ...)` or
+  `Ring.of` (a power of two of longs, aligned to 8 bytes, off-heap or shared for example), which has to outlive the
+  processors. The processors are threads of their own: a segment of a confined arena, or of one already closed, is
+  refused. Handlers read element i with `ring.get(i)`; FFM checks every access against the segment's bounds and life,
+  so memory freed under a processor throws. `ring.segment()` is the same memory.
 * `capacityLongs` and `payloadLongs` count 64-bit words. claim returns payload start; publish takes the end
   of a claimed message: the last one, or an earlier one to publish a prefix of the batch. An end that admission
   has published already (next item) is accepted and does nothing. Correlation IDs have 56 bits. Application message

@@ -1,14 +1,13 @@
-# 0.7.0-unsafe-SNAPSHOT (branch ring-0.7)
+# 0.7.0-ffm-SNAPSHOT (branch ring-0.7-ffm)
 
 * The ring is a `Ring` instead of a `long[]`, so that it can be memory Revelator does not own: an off-heap ring, one a
   device writes into. `create(MemorySegment, ...)` takes it; handlers, `RevelatorConfig.getBuffer()`,
-  `HeaderCommitFence` and the processors get the `Ring`. It is read through Agrona's UnsafeApi with no checks:
-  `--add-opens java.base/jdk.internal.misc=ALL-UNNAMED` is needed. Handlers change `buffer[i]` to `buffer.get(i)` and
-  `long[] buffer` to `Ring buffer` in their signatures.
+  `HeaderCommitFence` and the processors get the `Ring`. It is read through the FFM API, a VarHandle of JAVA_LONG over
+  the segment: bounds and liveness are checked as FFM checks them, no JVM option is needed. Handlers change `buffer[i]`
+  to `buffer.get(i)` and `long[] buffer` to `Ring buffer` in their signatures.
 * tests-perf: `-Dperf.ring=native` puts the ring off-heap, `scripts/ab_ring.sh` compares the variants.
-* Measured on rhel-lat, JDK 27: UNICAST off-heap 97.5 MT/s against 106 on main's `long[]`, the other scenarios even; on
-  the heap 73. On the FPGA board the framework handler keeps up with 17.86 M/s, which 0.5 did not. tests-perf/RESULTS.md
-  has the details.
+* The checks cost: on rhel-lat, JDK 27, UNICAST off-heap 28.6 MT/s against 97.5 through Unsafe (branch ring-0.7), on the
+  heap 31; on the FPGA board it falls behind from 16.67 M/s. Branch ring-0.7-ffmall gets most of it back.
 
 # 0.6.1 (2026-12-03)
 
