@@ -12,7 +12,7 @@ public final class BasicExample {
                         1024,
                         ProcessorsFactories.single(
                                 (buffer, index, size, time, start, id, type) ->
-                                        total[0] += buffer[index]),
+                                        total[0] += buffer.get(index)),
                         Thread::new)) {
             runtime.start();
             for (int i = 1; i <= 100; i++) {

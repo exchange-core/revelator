@@ -11,7 +11,7 @@ public class RevelatorConfig {
 
     private final int indexMask;
     private final int bufferSize;
-    private final long[] buffer;
+    private final Ring buffer;
     private final FrameLayout frameLayout;
     private final WaitStrategy waitStrategy;
     private final WaitGate waitGate;
@@ -19,20 +19,20 @@ public class RevelatorConfig {
 
     public RevelatorConfig(final int indexMask,
                            final int bufferSize,
-                           final long[] buffer) {
+                           final Ring buffer) {
         this(indexMask, bufferSize, buffer, FrameLayout.packed(), WaitStrategy.BUSY_SPIN, null);
     }
 
     public RevelatorConfig(final int indexMask,
                            final int bufferSize,
-                           final long[] buffer,
+                           final Ring buffer,
                            final FrameLayout frameLayout) {
         this(indexMask, bufferSize, buffer, frameLayout, WaitStrategy.BUSY_SPIN, null);
     }
 
     public RevelatorConfig(final int indexMask,
                            final int bufferSize,
-                           final long[] buffer,
+                           final Ring buffer,
                            final FrameLayout frameLayout,
                            final WaitStrategy waitStrategy) {
         this(indexMask, bufferSize, buffer, frameLayout, waitStrategy, null);
@@ -40,7 +40,7 @@ public class RevelatorConfig {
 
     public RevelatorConfig(final int indexMask,
                            final int bufferSize,
-                           final long[] buffer,
+                           final Ring buffer,
                            final FrameLayout frameLayout,
                            final WaitStrategy waitStrategy,
                            final WaitGate waitGate) {
@@ -60,7 +60,7 @@ public class RevelatorConfig {
         return bufferSize;
     }
 
-    public long[] getBuffer() {
+    public Ring getBuffer() {
         return buffer;
     }
 

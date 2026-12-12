@@ -3,6 +3,7 @@ package exchange.core2.revelator.processors.simple;
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
 import exchange.core2.revelator.RevelatorConfig;
+import exchange.core2.revelator.Ring;
 import exchange.core2.revelator.WaitGate;
 import exchange.core2.revelator.WaitStrategy;
 import exchange.core2.revelator.fences.HeaderCommitFence;
@@ -25,7 +26,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
     private final SingleWriterFence releasingFence;
 
     private final int indexMask;
-    private final long[] buffer;
+    private final Ring buffer;
     private final int bufferSize;
     private final FrameLayout frameLayout;
     private final WaitStrategy waitStrategy;
@@ -84,7 +85,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
         this.defaultRelease = defaultRelease;
         this.busySpin = this.waitStrategy == WaitStrategy.BUSY_SPIN;
         this.usesOrdinal = overridesMethod(handler.getClass(), "handleMessage",
-                long[].class, int.class, int.class, long.class, long.class, long.class, byte.class, long.class);
+                Ring.class, int.class, int.class, long.class, long.class, long.class, byte.class, long.class);
         this.usesBatchEnd = overridesMethod(handler.getClass(), "onBatchEnd");
     }
 
@@ -116,7 +117,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
         final SimpleMessageHandler handler = this.handler;
         final IFence inboundFence = this.inboundFence;
         final SingleWriterFence releasingFence = this.releasingFence;
-        final long[] buffer = this.buffer;
+        final Ring buffer = this.buffer;
         final int indexMask = this.indexMask;
         final int bufferSize = this.bufferSize;
         final FrameLayout frameLayout = this.frameLayout;
@@ -135,7 +136,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
 
             while (positionSeq < availableSeq) {
                 final int index = (int) (positionSeq & indexMask);
-                final long header1 = buffer[index];
+                final long header1 = buffer.get(index);
 
                 if (header1 == 0L) {
                     positionSeq = frameLayout.nextLap(positionSeq, indexMask);
@@ -154,8 +155,8 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
                     return;
                 }
 
-                final long timestamp = buffer[index + 1];
-                final int payloadSize = (int) buffer[index + 2];
+                final long timestamp = buffer.get(index + 1);
+                final int payloadSize = (int) buffer.get(index + 2);
                 final int indexMsg = index + Revelator.MSG_HEADER_SIZE;
                 if (payloadSize < 0 || payloadSize > bufferSize - indexMsg) {
                     throw new IllegalStateException("Failed to decode message: headerSize=" + Revelator.MSG_HEADER_SIZE
@@ -189,7 +190,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
         final SimpleMessageHandler handler = this.handler;
         final IFence inboundFence = this.inboundFence;
         final SingleWriterFence releasingFence = this.releasingFence;
-        final long[] buffer = this.buffer;
+        final Ring buffer = this.buffer;
         final int indexMask = this.indexMask;
         final int bufferSize = this.bufferSize;
         final FrameLayout frameLayout = this.frameLayout;
@@ -235,7 +236,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
 
             while (positionSeq < availableSeq) {
                 final int index = (int) (positionSeq & indexMask);
-                final long header1 = buffer[index];
+                final long header1 = buffer.get(index);
 
                 if (header1 == 0L) {
                     positionSeq = frameLayout.nextLap(positionSeq, indexMask);
@@ -259,8 +260,8 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
                     return;
                 }
 
-                final long timestamp = buffer[index + 1];
-                final int payloadSize = (int) buffer[index + 2];
+                final long timestamp = buffer.get(index + 1);
+                final int payloadSize = (int) buffer.get(index + 2);
                 final int indexMsg = index + Revelator.MSG_HEADER_SIZE;
                 if (payloadSize < 0 || payloadSize > bufferSize - indexMsg) {
                     throw new IllegalStateException("Failed to decode message: headerSize=" + Revelator.MSG_HEADER_SIZE
@@ -318,7 +319,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
         final HeaderCommitFence commits = (HeaderCommitFence) inboundFence;
         final SimpleMessageHandler handler = this.handler;
         final SingleWriterFence releasingFence = this.releasingFence;
-        final long[] buffer = this.buffer;
+        final Ring buffer = this.buffer;
         final int indexMask = this.indexMask;
         final int bufferSize = this.bufferSize;
         final FrameLayout frameLayout = this.frameLayout;
@@ -381,7 +382,7 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
                 retries = 0;
             }
 
-            final long header1 = buffer[index];
+            final long header1 = buffer.get(index);
 
             if (header1 == 0L) {
                 // padding header: skip to the next lap
@@ -406,8 +407,8 @@ public final class SimpleFlowProcessor implements IFlowProcessor {
                 return;
             }
 
-            final long timestamp = buffer[index + 1];
-            final int payloadSize = (int) buffer[index + 2];
+            final long timestamp = buffer.get(index + 1);
+            final int payloadSize = (int) buffer.get(index + 2);
             final int indexMsg = index + Revelator.MSG_HEADER_SIZE;
             if (payloadSize < 0 || payloadSize > bufferSize - indexMsg) {
                 throw new IllegalStateException("Failed to decode message: payloadSize=" + payloadSize

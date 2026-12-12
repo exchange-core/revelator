@@ -3,6 +3,7 @@ package exchange.core2.revelator.processors.pipelined;
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
 import exchange.core2.revelator.RevelatorConfig;
+import exchange.core2.revelator.Ring;
 import exchange.core2.revelator.WaitGate;
 import exchange.core2.revelator.WaitStrategy;
 import exchange.core2.revelator.fences.IFence;
@@ -33,7 +34,8 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
     private final IFence inboundFence;
     private final SingleWriterFence releasingFence;
     private final int indexMask;
-    private final long[] buffer;
+    private final Ring buffer;
+    private final int bufferSize;
     private final FrameLayout frameLayout;
     private final WaitStrategy waitStrategy;
     private final WaitGate waitGate;
@@ -53,7 +55,7 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                                   final Supplier<S> sessionsFactory,
                                   final IFence inboundFence,
                                   final int indexMask,
-                                  final long[] buffer) {
+                                  final Ring buffer) {
         this(handlers, sessionsFactory, inboundFence, indexMask, buffer,
                 FrameLayout.packed(), WaitStrategy.BUSY_SPIN, null);
     }
@@ -62,7 +64,7 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                                   final Supplier<S> sessionsFactory,
                                   final IFence inboundFence,
                                   final int indexMask,
-                                  final long[] buffer,
+                                  final Ring buffer,
                                   final FrameLayout frameLayout) {
         this(handlers, sessionsFactory, inboundFence, indexMask, buffer, frameLayout, WaitStrategy.BUSY_SPIN, null);
     }
@@ -71,7 +73,7 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                                   final Supplier<S> sessionsFactory,
                                   final IFence inboundFence,
                                   final int indexMask,
-                                  final long[] buffer,
+                                  final Ring buffer,
                                   final FrameLayout frameLayout,
                                   final WaitStrategy waitStrategy) {
         this(handlers, sessionsFactory, inboundFence, indexMask, buffer, frameLayout, waitStrategy, null);
@@ -82,7 +84,7 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                                   final Supplier<S> sessionsFactory,
                                   final IFence inboundFence,
                                   final int indexMask,
-                                  final long[] buffer,
+                                  final Ring buffer,
                                   final FrameLayout frameLayout,
                                   final WaitStrategy waitStrategy,
                                   final WaitGate waitGate) {
@@ -97,6 +99,7 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
         this.inboundFence = Objects.requireNonNull(inboundFence);
         this.indexMask = indexMask;
         this.buffer = Objects.requireNonNull(buffer);
+        this.bufferSize = buffer.size();
         this.frameLayout = Objects.requireNonNull(frameLayout);
         this.waitStrategy = Objects.requireNonNull(waitStrategy);
         this.waitGate = waitGate;
@@ -156,14 +159,14 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                 }
                 while (nextFrame < available && admitted - completed < WINDOW) {
                     final int index = (int) (nextFrame & indexMask);
-                    if (buffer.length - index < Revelator.MSG_HEADER_SIZE || buffer[index] == 0L) {
+                    if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer.get(index) == 0L) {
                         nextFrame = frameLayout.nextLap(nextFrame, indexMask);
                         continue;
                     }
-                    final long header1 = buffer[index];
+                    final long header1 = buffer.get(index);
                     final byte msgType = (byte) ((int) (header1 >>> 56) & 0x1F);
-                    final int payloadSize = (int) buffer[index + 2];
-                    if (payloadSize < 0 || payloadSize > buffer.length - index - Revelator.MSG_HEADER_SIZE) {
+                    final int payloadSize = (int) buffer.get(index + 2);
+                    if (payloadSize < 0 || payloadSize > bufferSize - index - Revelator.MSG_HEADER_SIZE) {
                         throw new IllegalStateException("invalid frame at " + nextFrame + ": payloadSize=" + payloadSize);
                     }
                     final long end = nextFrame + Revelator.MSG_HEADER_SIZE + payloadSize;
@@ -178,7 +181,7 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                     session.bufferIndex = index + Revelator.MSG_HEADER_SIZE;
                     session.payloadSize = payloadSize;
                     session.messageType = msgType;
-                    session.timestamp = buffer[index + 1];
+                    session.timestamp = buffer.get(index + 1);
                     session.correlationId = header1 & 0x00FF_FFFF_FFFF_FFFFL;
                     session.userCookie = 0;
                     session.reset();
@@ -282,14 +285,14 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                 }
                 while (nextFrame < available && admitted - completed < WINDOW) {
                     final int index = (int) (nextFrame & indexMask);
-                    if (buffer.length - index < Revelator.MSG_HEADER_SIZE || buffer[index] == 0L) {
+                    if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer.get(index) == 0L) {
                         nextFrame = frameLayout.nextLap(nextFrame, indexMask); // padding
                         continue;
                     }
-                    final long header1 = buffer[index];
+                    final long header1 = buffer.get(index);
                     final byte msgType = (byte) ((int) (header1 >>> 56) & 0x1F);
-                    final int payloadSize = (int) buffer[index + 2];
-                    if (payloadSize < 0 || payloadSize > buffer.length - index - Revelator.MSG_HEADER_SIZE) {
+                    final int payloadSize = (int) buffer.get(index + 2);
+                    if (payloadSize < 0 || payloadSize > bufferSize - index - Revelator.MSG_HEADER_SIZE) {
                         throw new IllegalStateException("invalid frame at " + nextFrame + ": payloadSize=" + payloadSize);
                     }
                     final long end = nextFrame + Revelator.MSG_HEADER_SIZE + payloadSize;
@@ -304,7 +307,7 @@ public final class PipelinedFlowProcessor<S extends PipelinedFlowSession> implem
                     session.bufferIndex = index + Revelator.MSG_HEADER_SIZE;
                     session.payloadSize = payloadSize;
                     session.messageType = msgType;
-                    session.timestamp = buffer[index + 1];
+                    session.timestamp = buffer.get(index + 1);
                     session.correlationId = header1 & 0x00FF_FFFF_FFFF_FFFFL;
                     session.userCookie = 0;
                     session.reset();

@@ -33,8 +33,8 @@ public class RuntimeTest {
                         1024,
                         ProcessorsFactories.single(
                                 (b, i, n, t, p, id, k) -> {
-                                    assertEquals(count[0], b[i]);
-                                    total[0] += b[i];
+                                    assertEquals(count[0], b.get(i));
+                                    total[0] += b.get(i);
                                     count[0]++;
                                 }),
                         Thread::new);
@@ -163,7 +163,7 @@ public class RuntimeTest {
                             PipelinedStageHandler<Session> a =
                                     s -> {
                                         assertEquals(-1, s.value);
-                                        s.value = config.getBuffer()[s.bufferIndex];
+                                        s.value = config.getBuffer().get(s.bufferIndex);
                                         assertEquals(s.endExclusive, s.frameStart + 5);
                                         return true;
                                     };
@@ -214,18 +214,18 @@ public class RuntimeTest {
         StringBuilder order = new StringBuilder();
         ReorderingMessageHandler h =
                 new ReorderingMessageHandler() {
-                    public long signature(long[] b, int i, int n, byte type) {
-                        if (b[i] == 2) secondObserved.countDown();
-                        return b[i] == 1 ? 0 : -1L;
+                    public long signature(Ring b, int i, int n, byte type) {
+                        if (b.get(i) == 2) secondObserved.countDown();
+                        return b.get(i) == 1 ? 0 : -1L;
                     }
 
                     public boolean tryHandle(
-                            long[] b, int i, int n, long ts, long pos, long id, byte type) {
-                        if (b[i] == 1 && !ready.get()) {
+                            Ring b, int i, int n, long ts, long pos, long id, byte type) {
+                        if (b.get(i) == 1 && !ready.get()) {
                             pending.countDown();
                             return false;
                         }
-                        order.append(b[i]);
+                        order.append(b.get(i));
                         return true;
                     }
                 };
@@ -259,18 +259,18 @@ public class RuntimeTest {
         StringBuilder order = new StringBuilder();
         ReorderingMessageHandler h =
                 new ReorderingMessageHandler() {
-                    public long signature(long[] b, int i, int n, byte type) {
-                        if (b[i] == 2) secondObserved.countDown();
-                        return b[i] == 1 ? -1L : 0;
+                    public long signature(Ring b, int i, int n, byte type) {
+                        if (b.get(i) == 2) secondObserved.countDown();
+                        return b.get(i) == 1 ? -1L : 0;
                     }
 
                     public boolean tryHandle(
-                            long[] b, int i, int n, long ts, long pos, long id, byte type) {
-                        if (b[i] == 1 && !ready.get()) {
+                            Ring b, int i, int n, long ts, long pos, long id, byte type) {
+                        if (b.get(i) == 1 && !ready.get()) {
                             pending.countDown();
                             return false;
                         }
-                        order.append(b[i]);
+                        order.append(b.get(i));
                         return true;
                     }
                 };

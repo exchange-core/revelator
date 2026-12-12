@@ -145,7 +145,7 @@ public final class RevelatorTester {
     }
 
 
-    private static void handleMessage(long[] buffer,
+    private static void handleMessage(Ring buffer,
                                       int index,
                                       int msgSize,
                                       long timestamp,
@@ -168,7 +168,7 @@ public final class RevelatorTester {
 
             long x = 0;
             for (int k = 0; k < testMsgSize; k++) {
-                final long data = buffer[index + k];
+                final long data = buffer.get(index + k);
                 x += data;
 //                log.debug("READ data[{}]: {}", k, data);
             }

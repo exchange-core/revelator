@@ -2,6 +2,13 @@
 
 * Single producer: claim, payload writes and publish are one producer's responsibility. Shutdown callers
   must first stop/join that producer and publish outstanding claims; shutdown is not a second concurrent producer.
+* The ring is a `Ring`: longs read and written through Unsafe, with no checks, over a `long[]` on the heap when
+  Revelator allocates it, or over memory the caller passes to `create(MemorySegment, ...)` or `Ring.of` (a power of two
+  of longs, aligned to 8 bytes, off-heap or shared for example), which has to outlive the processors. The processors
+  are threads of their own: a segment of a confined arena, or of one already closed, is refused. Handlers read element
+  i with `ring.get(i)` and must stay inside their message: nothing checks it, and memory freed under a processor
+  crashes the JVM. `ring.segment()` is the same memory as a segment. Unsafe needs
+  `--add-opens java.base/jdk.internal.misc=ALL-UNNAMED`.
 * `capacityLongs` and `payloadLongs` count 64-bit words. claim returns payload start; publish takes the end
   of a claimed message: the last one, or an earlier one to publish a prefix of the batch. An end that admission
   has published already (next item) is accepted and does nothing. Correlation IDs have 56 bits. Application message
@@ -47,8 +54,8 @@
 * CURSOR is the default and works with every processor. HEADER_COMMIT is experimental: commit words are the
   position XOR-ed with a random tag of the ring (HeaderCommitFence.tag() for a publisher outside of Revelator), so
   a stale payload word passes for a commit with probability 2^-64.
-  LINE_ALIGNED assumes where cache lines start in the ring (G1 humongous array, -Drevelator.linePhase) and is
-  experimental, as is reordering.
+  LINE_ALIGNED assumes where cache lines start in the ring (G1 humongous array, -Drevelator.linePhase;
+  lineAligned(0) for memory aligned to 64 bytes) and is experimental, as is reordering.
 
 A processor factory must return a nonempty graph and a gating fence covering every reader of borrowed data.
 Custom processors must cooperate with interruption and publish only their actual completed prefix.

@@ -3,6 +3,7 @@ package exchange.core2.revelator.processors.reordering;
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
 import exchange.core2.revelator.RevelatorConfig;
+import exchange.core2.revelator.Ring;
 import exchange.core2.revelator.WaitGate;
 import exchange.core2.revelator.WaitStrategy;
 import exchange.core2.revelator.fences.IFence;
@@ -34,7 +35,7 @@ public final class ReorderingFlowProcessor implements IFlowProcessor {
     private final SingleWriterFence releasingFence;
 
     private final int indexMask;
-    private final long[] buffer;
+    private final Ring buffer;
     private final int bufferSize;
     private final FrameLayout frameLayout;
     private final WaitStrategy waitStrategy;
@@ -65,7 +66,7 @@ public final class ReorderingFlowProcessor implements IFlowProcessor {
         this.releasingFence = SingleWriterFence.create(this.waitGate);
         this.busySpin = this.waitStrategy == WaitStrategy.BUSY_SPIN;
         this.usesOrdinal = overridesMethod(handler.getClass(), "tryHandle",
-                long[].class, int.class, int.class, long.class, long.class, long.class, byte.class, long.class);
+                Ring.class, int.class, int.class, long.class, long.class, long.class, byte.class, long.class);
         this.usesBatchEnd = overridesMethod(handler.getClass(), "onBatchEnd");
         this.postponedPosition = new long[maxPostponed];
         this.postponedSignature = new long[maxPostponed];
@@ -151,14 +152,14 @@ public final class ReorderingFlowProcessor implements IFlowProcessor {
             }
 
             final int index = (int) (positionSeq & indexMask);
-            if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer[index] == 0L) {
+            if (bufferSize - index < Revelator.MSG_HEADER_SIZE || buffer.get(index) == 0L) {
                 positionSeq = frameLayout.nextLap(positionSeq, indexMask); // padding
                 continue;
             }
 
-            final long header1 = buffer[index];
+            final long header1 = buffer.get(index);
             final byte msgType = (byte) ((int) (header1 >>> 56) & 0x1F);
-            final int payloadSize = (int) buffer[index + 2];
+            final int payloadSize = (int) buffer.get(index + 2);
 
             if (msgType == Revelator.MSG_TYPE_POISON_PILL) {
                 if (postponed != 0) {
@@ -288,8 +289,8 @@ public final class ReorderingFlowProcessor implements IFlowProcessor {
             final long ordinal = postponedOrdinal[i];
             if ((kept == 0 || (signature != -1L && stillBlocked != -1L)) && (signature & stillBlocked) == 0) {
                 final int index = (int) (position & indexMask);
-                final long header1 = buffer[index];
-                if (handle(index, position, header1, (int) buffer[index + 2],
+                final long header1 = buffer.get(index);
+                if (handle(index, position, header1, (int) buffer.get(index + 2),
                         (byte) ((int) (header1 >>> 56) & 0x1F), ordinal)) {
                     if (currentThread.isInterrupted()) return stillBlocked;
                     continue;
@@ -310,10 +311,10 @@ public final class ReorderingFlowProcessor implements IFlowProcessor {
                            final int payloadSize, final byte msgType, final long ordinal) {
         try {
             if (usesOrdinal) {
-                return handler.tryHandle(buffer, index + Revelator.MSG_HEADER_SIZE, payloadSize, buffer[index + 1],
+                return handler.tryHandle(buffer, index + Revelator.MSG_HEADER_SIZE, payloadSize, buffer.get(index + 1),
                         position, header1 & 0x00FF_FFFF_FFFF_FFFFL, msgType, ordinal);
             }
-            return handler.tryHandle(buffer, index + Revelator.MSG_HEADER_SIZE, payloadSize, buffer[index + 1],
+            return handler.tryHandle(buffer, index + Revelator.MSG_HEADER_SIZE, payloadSize, buffer.get(index + 1),
                     position, header1 & 0x00FF_FFFF_FFFF_FFFFL, msgType);
         } catch (final Exception ex) {
             throw new IllegalStateException("handler failed at frame " + position, ex);

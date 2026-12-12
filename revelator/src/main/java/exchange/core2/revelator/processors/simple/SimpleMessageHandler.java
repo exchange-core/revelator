@@ -1,5 +1,7 @@
 package exchange.core2.revelator.processors.simple;
 
+import exchange.core2.revelator.Ring;
+
 @FunctionalInterface
 public interface SimpleMessageHandler {
 
@@ -8,7 +10,7 @@ public interface SimpleMessageHandler {
      *
      * @param msgSize payload size in longs
      */
-    void handleMessage(long[] buffer, // TODO use off-heap memory region
+    void handleMessage(Ring buffer,
                        int index,
                        int msgSize,
                        long timestamp,
@@ -18,9 +20,9 @@ public interface SimpleMessageHandler {
 
     /**
      * Handles a single data frame with its 0-based {@code frameOrdinal} (padding and shutdown frames are not counted).
-     * Defaults to delegating to {@link #handleMessage(long[], int, int, long, long, long, byte)}.
+     * Defaults to delegating to {@link #handleMessage(Ring, int, int, long, long, long, byte)}.
      */
-    default void handleMessage(long[] buffer,
+    default void handleMessage(Ring buffer,
                                int index,
                                int msgSize,
                                long timestamp,

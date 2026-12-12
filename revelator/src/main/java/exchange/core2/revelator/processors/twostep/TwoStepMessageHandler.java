@@ -1,5 +1,7 @@
 package exchange.core2.revelator.processors.twostep;
 
+import exchange.core2.revelator.Ring;
+
 /**
  * Handler for {@link TwoStepFlowProcessor}, which executes two dependent phases (step 1 and step 2) on a single
  * thread with an external downstream stage between them.
@@ -17,7 +19,7 @@ public interface TwoStepMessageHandler {
      * <p>
      * Called once per data frame in log order before {@link #handleStep1}.
      */
-    boolean isStep2Boundary(long[] buffer,
+    boolean isStep2Boundary(Ring buffer,
                             int index,
                             int msgSize,
                             long timestamp,
@@ -32,7 +34,7 @@ public interface TwoStepMessageHandler {
      * @return {@code true} to publish {@link TwoStepFlowProcessor#getStep1Fence()} immediately after this frame
      * (for example, before a barrier or snapshot command); {@code false} to publish periodically and at batch end
      */
-    boolean handleStep1(long[] buffer,
+    boolean handleStep1(Ring buffer,
                         int index,
                         int msgSize,
                         long timestamp,
@@ -44,7 +46,7 @@ public interface TwoStepMessageHandler {
     /**
      * Executes step 2 on a frame that has already passed step 1 and whose downstream dependency is ready.
      */
-    void handleStep2(long[] buffer,
+    void handleStep2(Ring buffer,
                      int index,
                      int msgSize,
                      long timestamp,

@@ -253,3 +253,42 @@ p99.99 us. "fix" is db92b86 (claim writes the header after the space wait), "mai
 - At 1-5 MT/s Disruptor is 10-20% behind Revelator and raw; the four hops from P to F cost 0.6-0.9 us at p50.
 - All checksums OK. The earlier double-diamond runs (2026-11-01, `~/bench-ht/ht-dd.sh`, scratch classes,
   `perf.work=50`, also on shared cores) are not comparable to these.
+
+## Ring off-heap: Unsafe and FFM (2026-12-11)
+
+`scripts/ab_ring.sh` on main 0.7 (e0cec06, baseline: the ring a `long[]`) and three ways to read a `Ring`, each on a
+`long[]` (-heap) or off-heap (-native, `Arena.ofShared`, page-aligned, `lineAligned(0)` frames):
+
+* ring: branch ring-0.7, Agrona's UnsafeApi;
+* ffm: branch ring-0.7-ffm, a VarHandle of JAVA_LONG over the segment, with all FFM checks;
+* ffmall: branch ring-0.7-ffmall, off-heap a static final segment over all memory at absolute addresses, plain
+  access unaligned; on the heap the segment over the `long[]`.
+
+JDK 27, rhel-lat as above, 3 runs each, the order rotating; burst, MT/s, median (min-max):
+
+| Config | Scenario | baseline | ring-heap | ring-native | ffm-heap | ffm-native | ffmall-heap | ffmall-native |
+|---|---|---|---|---|---|---|---|---|
+| cursor | UNICAST | 106.2 | 73.4 | 97.5 | 30.8 | 28.6 (13.7-32.3) | 27.2 | 87.5 |
+| cursor | PIPELINE3_1T | 26.4 | 20.3 | 24.2 | 13.3 | 15.5 | 13.6 | 23.2 |
+| header, aligned, b16 | SHARDED4 | 30.4 | 30.1 | 31.4 | 23.7 | 25.3 | 24.6 | 32.3 |
+| header, aligned | MULTICAST, 5 readers | 16.6 | 19.6 | 19.2 | 18.4 | 18.7 | 17.4 | 18.5 |
+| cursor | SHARDED4 | 8.6 | 8.1 | 8.7 | 8.1 | 9.0 | 8.4 | 8.8 |
+
+ring-heap and ffm-heap are from another run of the same script (the other columns of that run within 4%).
+
+* Off-heap through Unsafe costs 8% in UNICAST, nothing elsewhere. The `Ring` over a `long[]` costs 30% in UNICAST.
+* FFM with its checks loses 60-70% of UNICAST and 35% of PIPELINE3_1T against Unsafe, on the heap and off it: bounds,
+  liveness and alignment are checked on every access, and the handler no longer inlines into the processor loop
+  (`-XX:InlineSmallCode` does not help).
+* ffmall gets most of it back off-heap: the JIT sees a constant segment of the global arena with bounds
+  0..Long.MAX_VALUE, and unaligned access has no alignment check. What remains per access is a load of the global
+  session's `state` (`@Stable`, but OPEN is 0, the default, so it does not fold). On the heap ffmall is as slow as ffm.
+* Latency at 1-5 MT/s: p50 UNICAST 199 ns baseline, 203 ring-native, 225 ffm-native, 239 ffmall-native: FFM costs
+  20-40 ns per message there, ffmall no less than ffm.
+* `-XX:+TrustFinalNonStaticFields` changes nothing for ring-native or ffmall-native (AWS c8a.2xlarge, UNICAST 166.0 /
+  166.5 and 152.8 / 152.8).
+
+AWS m8azn.3xlarge (EPYC 9R05, 12 cores, two L3), threads on cores 1-6, UNICAST: baseline 201, ring-native 188,
+ffmall-native 183, ffm-native 71, ffm-heap 62. MULTICAST there: 23 for all but ffmall-native, 7.1 in all 3 runs; with
+the threads in one L3 (c8a.2xlarge) both give 60-75, on rhel-lat with one reader on the other socket both 32-33. The
+cause is not found. Details: 04-revelator measurements/2026-12-11-revelator07.

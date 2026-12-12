@@ -11,6 +11,7 @@ import exchange.core2.revelator.processors.pipelined.PipelinedFlowSession;
 import exchange.core2.revelator.processors.pipelined.PipelinedStageHandler;
 import org.junit.Test;
 
+import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,9 +28,9 @@ public class HeaderPublicationTest {
         for (FrameLayout layout : List.of(FrameLayout.packed(), FrameLayout.lineAligned())) {
             final long[] seen = {0};
             try (Revelator r = Revelator.create(1024, ProcessorsFactories.single((b, i, n, t, p, id, k) -> {
-                assertEquals(seen[0], b[i]);
+                assertEquals(seen[0], b.get(i));
                 for (int j = 1; j < n; j++) {
-                    assertEquals(b[i] ^ j, b[i + j]);
+                    assertEquals(b.get(i) ^ j, b.get(i + j));
                 }
                 seen[0]++;
             }), Thread::new, Revelator.PublicationMode.HEADER_COMMIT, layout)) {
@@ -193,7 +194,7 @@ public class HeaderPublicationTest {
 
     @Test
     public void tagIsRandomAndNeverGivesZero() {
-        final long[] buffer = new long[1024];
+        final Ring buffer = Ring.of(MemorySegment.ofArray(new long[1024]));
         final HeaderCommitFence a = new HeaderCommitFence(buffer, 1023, FrameLayout.packed());
         final HeaderCommitFence b = new HeaderCommitFence(buffer, 1023, FrameLayout.packed());
         assertNotEquals(a.tag(), b.tag());
