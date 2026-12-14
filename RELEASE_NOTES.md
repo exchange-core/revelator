@@ -1,4 +1,4 @@
-# 0.7.0-ffmall-SNAPSHOT (branch ring-0.7-ffmall)
+# 0.7.0 (2026-12-14)
 
 * The ring is a `Ring` instead of a `long[]`, so that it can be memory Revelator does not own: an off-heap ring, one a
   device writes into. `create(MemorySegment, ...)` takes it; handlers, `RevelatorConfig.getBuffer()`,
@@ -12,6 +12,9 @@
 * On rhel-lat, JDK 27, UNICAST off-heap 87.5 MT/s against 97.5 through Unsafe (branch ring-0.7), 183 against 188 on AWS
   m8azn. On the heap 108 against 107 for 0.6's `long[]` (27 while the heap ring went through a segment).
   Latency at low rates off the heap is 20-40 ns higher than through Unsafe.
+* exchange-core on rhel-lat (Epsilon GC), the same code with 0.6.1 and with the heap `Ring`: throughput within 1-2%
+  (noise), Margin latency the same at every step.
+* Dependencies: agrona 2.7.2, slf4j-api 2.0.20.
 
 # 0.6.1 (2026-12-03)
 
