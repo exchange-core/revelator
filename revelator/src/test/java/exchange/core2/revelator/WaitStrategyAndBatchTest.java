@@ -357,7 +357,7 @@ public class WaitStrategyAndBatchTest {
     @Test(timeout = 5000)
     public void reorderingPreservesFrameOrdinalAcrossPostponeAndBackoff() throws Exception {
         AtomicBoolean releaseFirst = new AtomicBoolean();
-        CountDownLatch secondHandled = new CountDownLatch(1);
+        CountDownLatch thirdHandled = new CountDownLatch(1);
         List<Long> observedOrdinals = new ArrayList<>();
         ReorderingMessageHandler handler = new ReorderingMessageHandler() {
             @Override
@@ -380,8 +380,8 @@ public class WaitStrategyAndBatchTest {
                     return false;
                 }
                 observedOrdinals.add(frameOrdinal);
-                if (frameOrdinal == 1) {
-                    secondHandled.countDown();
+                if (frameOrdinal == 2) {
+                    thirdHandled.countDown();
                 }
                 return true;
             }
@@ -397,7 +397,7 @@ public class WaitStrategyAndBatchTest {
                 r.writeLongData(p, 0, i);
                 r.publish(p + 1);
             }
-            assertTrue(secondHandled.await(2, TimeUnit.SECONDS));
+            assertTrue(thirdHandled.await(2, TimeUnit.SECONDS));
             releaseFirst.set(true);
         }
         assertEquals(List.of(1L, 2L, 0L), observedOrdinals);
