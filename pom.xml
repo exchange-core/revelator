@@ -50,7 +50,7 @@
 
         <collections.version>0.7.0</collections.version>
         <disruptor.version>4.0.0</disruptor.version>
-        <agrona.version>2.6.0</agrona.version>
+        <agrona.version>2.7.2</agrona.version>
         <hdr.histogram.version>2.2.2</hdr.histogram.version>
         <slf4j.version>2.0.9</slf4j.version>
         <logback.version>1.6.3</logback.version>
