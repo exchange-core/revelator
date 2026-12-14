@@ -4,32 +4,27 @@ import org.agrona.BitUtil;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Objects;
 
 /**
- * The longs of the ring, read and written through the FFM API without the checks it can be spared.
+ * The longs of the ring.
  * <p>
- * Off the heap, through one segment over all memory, {@code MemorySegment.NULL.reinterpret(Long.MAX_VALUE)}, held in a
- * static final field, at the address of the ring: the JIT sees a constant segment of the global arena, so there is no
- * liveness check, and the bounds are 0..Long.MAX_VALUE. Plain reads and writes are JAVA_LONG_UNALIGNED, with no
- * alignment check (the ring is aligned to 8 bytes anyway, Ring.of checks it); acquire and release need an aligned
- * layout. Nothing checks that an index is inside the ring, and memory freed while a processor reads it is not noticed,
- * as with Unsafe: the ring has to outlive the processors. reinterpret is a restricted method, so this needs
- * --enable-native-access (no --add-opens).
+ * Off the heap, through the FFM API without the checks it can be spared: one segment over all memory,
+ * {@code MemorySegment.NULL.reinterpret(Long.MAX_VALUE)}, held in a static final field, at the address of the ring: the
+ * JIT sees a constant segment of the global arena, so there is no liveness check, and the bounds are
+ * 0..Long.MAX_VALUE. Plain reads and writes are JAVA_LONG_UNALIGNED, with no alignment check (the ring is aligned to 8
+ * bytes anyway, Ring.of checks it); acquire and release need an aligned layout. Nothing checks that an index is inside
+ * the ring, and memory freed while a processor reads it is not noticed, as with Unsafe: the ring has to outlive the
+ * processors. reinterpret is a restricted method, so this needs --enable-native-access (no --add-opens).
  * <p>
- * On the heap, through the segment over the long[], JAVA_LONG_UNALIGNED: bounds are checked, liveness is not (a heap
- * segment is always alive).
+ * On the heap, the long[] itself: plain array access and an array element VarHandle, the code of a ring that is a
+ * long[] (0.6), with no FFM on the path. A heap ring has to be a whole long[], not a slice of one.
+ * <p>
+ * Only the kind of ring a JVM creates gets loaded, so the JIT sees one implementation and calls it directly.
  */
 public abstract sealed class Ring permits Ring.Native, Ring.Heap {
-
-    /** all memory, for absolute addresses: the global arena, never closed */
-    static final MemorySegment ALL = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
-
-    /** acquire and release need natural alignment: coordinates (MemorySegment, long offset) */
-    static final VarHandle ATOMIC = ValueLayout.JAVA_LONG.varHandle();
-
-    static final ValueLayout.OfLong PLAIN = ValueLayout.JAVA_LONG_UNALIGNED;
 
     final int size;
     final MemorySegment segment;
@@ -41,7 +36,7 @@ public abstract sealed class Ring permits Ring.Native, Ring.Heap {
 
     /**
      * @param segment a power of two of longs, 1024..2^30, aligned to 8 bytes and writable: memory off the heap, or a
-     *                long[] on it. The processors are threads of their own, so not of a confined arena
+     *                whole long[] on it. The processors are threads of their own, so not of a confined arena
      */
     public static Ring of(final MemorySegment segment) {
         final long longs = segment.byteSize() >>> 3;
@@ -59,7 +54,15 @@ public abstract sealed class Ring permits Ring.Native, Ring.Heap {
             throw new IllegalArgumentException("ring must be alive and accessible from any thread, not of a confined arena: "
                     + segment);
         }
-        return segment.isNative() ? new Native(segment, (int) longs) : new Heap(segment, (int) longs);
+        if (segment.isNative()) {
+            return new Native(segment, (int) longs);
+        }
+        // on the heap address() is the offset of the segment in its array
+        final long[] array = (long[]) segment.heapBase().orElseThrow();
+        if (segment.address() != 0 || array.length != longs) {
+            throw new IllegalArgumentException("ring on the heap must be a whole long[], not a slice: " + segment);
+        }
+        return new Heap(segment, array);
     }
 
     public abstract long get(int index);
@@ -91,6 +94,14 @@ public abstract sealed class Ring permits Ring.Native, Ring.Heap {
     }
 
     static final class Native extends Ring {
+
+        /** all memory, for absolute addresses: the global arena, never closed */
+        private static final MemorySegment ALL = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
+
+        /** acquire and release need natural alignment: coordinates (MemorySegment, long offset) */
+        private static final VarHandle ATOMIC = ValueLayout.JAVA_LONG.varHandle();
+
+        private static final ValueLayout.OfLong PLAIN = ValueLayout.JAVA_LONG_UNALIGNED;
 
         private final long address;
 
@@ -128,33 +139,38 @@ public abstract sealed class Ring permits Ring.Native, Ring.Heap {
 
     static final class Heap extends Ring {
 
-        private Heap(final MemorySegment segment, final int size) {
-            super(segment, size);
+        private static final VarHandle LONGS = MethodHandles.arrayElementVarHandle(long[].class);
+
+        private final long[] array;
+
+        private Heap(final MemorySegment segment, final long[] array) {
+            super(segment, array.length);
+            this.array = array;
         }
 
         @Override
         public long get(final int index) {
-            return segment.get(PLAIN, (long) index << 3);
+            return array[index];
         }
 
         @Override
         public void set(final int index, final long value) {
-            segment.set(PLAIN, (long) index << 3, value);
+            array[index] = value;
         }
 
         @Override
         public long getAcquire(final int index) {
-            return (long) ATOMIC.getAcquire(segment, (long) index << 3);
+            return (long) LONGS.getAcquire(array, index);
         }
 
         @Override
         public void setRelease(final int index, final long value) {
-            ATOMIC.setRelease(segment, (long) index << 3, value);
+            LONGS.setRelease(array, index, value);
         }
 
         @Override
         public void copyFrom(final int index, final long[] src, final int srcOffset, final int length) {
-            MemorySegment.copy(src, srcOffset, segment, PLAIN, (long) index << 3, length);
+            System.arraycopy(src, srcOffset, array, index, length);
         }
     }
 }
