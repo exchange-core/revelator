@@ -55,11 +55,12 @@ Java 25 or newer. Add the following Maven dependency to your project's `pom.xml`
 <dependency>
     <groupId>exchange.core2</groupId>
     <artifactId>revelator</artifactId>
-    <version>0.6.1</version>
+    <version>0.7.0</version>
 </dependency>
 ```
 
-Up to 0.5.0 the artifact was `revelator-core`.
+Up to 0.5.0 the artifact was `revelator-core`. Since 0.7.0 handlers get a `Ring` instead of a `long[]`: `buffer[i]`
+becomes `buffer.get(i)`, see [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 Thread pinning (AffinityThreadFactory) needs `--enable-native-access=ALL-UNNAMED`. To build from sources: `mvn install`.
 
