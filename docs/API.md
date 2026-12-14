@@ -2,13 +2,14 @@
 
 * Single producer: claim, payload writes and publish are one producer's responsibility. Shutdown callers
   must first stop/join that producer and publish outstanding claims; shutdown is not a second concurrent producer.
-* The ring is a `Ring`: longs read and written through the FFM API, a `long[]` on the heap when Revelator allocates
-  it, or memory the caller passes to `create(MemorySegment, ...)` or `Ring.of` (a power of two of longs, aligned to 8
-  bytes, off-heap or shared for example), which has to outlive the processors. The processors are threads of their
-  own: a segment of a confined arena, or of one already closed, is refused. Off the heap the ring is read through a
-  static final segment over all memory at its address: as with Unsafe, nothing checks that a handler stays inside its
-  message, and memory freed under a processor crashes the JVM. On the heap FFM checks the bounds of the array.
-  Handlers read element i with `ring.get(i)`; `ring.segment()` is the same memory. `--enable-native-access` is needed.
+* The ring is a `Ring`: a `long[]` on the heap when Revelator allocates it, or memory the caller passes to
+  `create(MemorySegment, ...)` or `Ring.of` (a power of two of longs, aligned to 8 bytes, off-heap or shared for
+  example, or a whole `long[]`), which has to outlive the processors. The processors are threads of their own: a
+  segment of a confined arena, or of one already closed, is refused. Off the heap the ring is read through the FFM API,
+  a static final segment over all memory at its address: as with Unsafe, nothing checks that a handler stays inside
+  its message, and memory freed under a processor crashes the JVM; `--enable-native-access` is needed. On the heap the
+  `Ring` reads the array itself, bounds checked as any array access, with no FFM. Handlers read element i with
+  `ring.get(i)`; `ring.segment()` is the same memory.
 * `capacityLongs` and `payloadLongs` count 64-bit words. claim returns payload start; publish takes the end
   of a claimed message: the last one, or an earlier one to publish a prefix of the batch. An end that admission
   has published already (next item) is accepted and does nothing. Correlation IDs have 56 bits. Application message

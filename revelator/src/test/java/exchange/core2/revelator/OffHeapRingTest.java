@@ -63,6 +63,9 @@ public class OffHeapRingTest {
                     Revelator.PublicationMode.CURSOR, FrameLayout.packed()).close();
         }
         assertRefused(MemorySegment.ofArray(new byte[1024 * 8]), "aligned to 8 bytes");
+        // on the heap only a whole long[]: the ring reads the array itself
+        assertRefused(MemorySegment.ofArray(new long[2048]).asSlice(0, 1024 * 8), "whole long[]");
+        assertRefused(MemorySegment.ofArray(new long[2048]).asSlice(1024 * 8, 1024 * 8), "whole long[]");
     }
 
     /**

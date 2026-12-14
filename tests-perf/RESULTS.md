@@ -292,3 +292,33 @@ AWS m8azn.3xlarge (EPYC 9R05, 12 cores, two L3), threads on cores 1-6, UNICAST: 
 ffmall-native 183, ffm-native 71, ffm-heap 62. MULTICAST there: 23 for all but ffmall-native, 7.1 in all 3 runs; with
 the threads in one L3 (c8a.2xlarge) both give 60-75, on rhel-lat with one reader on the other socket both 32-33. The
 cause is not found. Details: 04-revelator measurements/2026-12-11-revelator07.
+
+## Ring on the heap: the long[] itself (2026-12-13)
+
+On main (88fb045, ffmall) a ring created with a capacity is a heap segment read through FFM: ffmall-heap above, a
+quarter of UNICAST. harr (branch ring-0.7-heaparray): `Ring.Heap` keeps the `long[]` and reads it as 0.6 did, plain
+array access and `MethodHandles.arrayElementVarHandle(long[].class)` for acquire and release; the FFM statics moved
+into `Ring.Native`, so a heap ring loads nothing of FFM (no restricted method, no `--enable-native-access` for it). A
+heap ring has to be a whole `long[]`. Native is the same code as ffmall-native.
+
+`ab_ring.sh` (rhel-lat ~/rev07-ring, out jdk27-harr), JDK 27, 3 runs each, baseline = e0cec06 (0.7 before the Ring);
+burst, MT/s, median (min-max):
+
+| Config | Scenario | baseline | ffmall-heap | harr-heap | ffmall-native | harr-native |
+|---|---|---|---|---|---|---|
+| cursor | UNICAST | 107.0 (106.2-108.0) | 27.0 (23.9-32.1) | 108.1 (105.1-109.5) | 86.4 (85.7-88.4) | 88.2 (88.1-97.3) |
+| cursor | PIPELINE3_1T | 26.1 (25.8-29.5) | 14.6 (13.7-19.4) | 23.9 (23.6-24.2) | 23.5 (22.8-26.1) | 22.6 (22.4-23.1) |
+| header, aligned, b16 | SHARDED4 | 31.8 (30.7-32.6) | 26.2 (23.9-26.7) | 30.3 (29.9-30.8) | 31.4 (30.8-31.8) | 32.4 (31.9-32.6) |
+| header, aligned | MULTICAST, 5 readers | 17.2 (17.1-17.4) | 16.9 (16.9-19.1) | 17.1 (15.3-17.2) | 18.4 (17.7-18.8) | 18.6 (17.7-20.6) |
+| cursor | SHARDED4 | 8.2 (8.1-8.9) | 8.4 (8.2-9.5) | 8.4 (8.3-8.8) | 8.5 (8.3-8.6) | 8.3 (7.9-8.8) |
+
+Latency, p50 / p99 ns: UNICAST 5 MT/s baseline 196 / 293, ffmall-heap 228 / 359, harr-heap 203 / 299; PIPELINE3_1T
+10 MT/s 387 / 1271, 6623 / 6719 (saturated), 1167 / 3823.
+
+* harr-heap gets UNICAST back to the long[] and nearly all of PIPELINE3_1T (-8%; every Ring variant loses about as
+  much there, native ones and Unsafe ring-native 24.2 above included, so probably the Ring indirection, not FFM; not
+  profiled).
+* Native does not change (harr-native = ffmall-native within the spread).
+* Disruptor 4.0.0 on the same box right after (`-Dperf.impl=disruptor`, baseline jars, out jdk27-harr-disr): UNICAST
+  72.2 (60.6-99.5) MT/s, p50 / p99 at 5 MT/s 197 / 305 ns; PIPELINE3_1T 84.8 (73.7-89.7), but there it is one handler
+  running A, B and C per event, not three stages with their own progress as `PipelinedFlowProcessor`.
